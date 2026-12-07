@@ -25,6 +25,9 @@ export abstract class UpdaterDownloadInstall extends UpdaterRequiredRestart {
     trigger: UpdateInstallTrigger,
     isCurrentTeamRestart?: () => boolean
   ): void {
+    if (this.blockLocalMacUpdate()) {
+      return
+    }
     if (
       this.localBuildSelectionInProgress ||
       this.pinnedBuildSelectionInProgress ||
@@ -181,6 +184,9 @@ export abstract class UpdaterDownloadInstall extends UpdaterRequiredRestart {
   }
 
   protected downloadUpdate(automatic = false): void {
+    if (this.blockLocalMacUpdate()) {
+      return
+    }
     if (
       this.localBuildSelectionInProgress ||
       this.pinnedBuildSelectionInProgress ||

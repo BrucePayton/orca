@@ -3,8 +3,29 @@ import { statusesEqual } from '../releases/updater-fallback'
 import type { UpdateCheckOptions, UpdateStatus } from '../../../shared/updater/update-status-types'
 import { UpdaterState as BaseUpdaterState } from './updater-state'
 import { isMacInstallerReady } from '../mac-install/updater-mac-install'
+import {
+  LOCAL_MAC_UPDATE_MESSAGE,
+  requiresLocalMacReinstall
+} from '../mac-install/updater-local-mac-policy'
 
 export abstract class UpdaterStatus extends BaseUpdaterState {
+  protected requiresLocalMacReinstall(): boolean {
+    return requiresLocalMacReinstall()
+  }
+
+  protected blockLocalMacUpdate(): boolean {
+    if (!this.requiresLocalMacReinstall()) {
+      return false
+    }
+    this.sendStatus({
+      state: 'error',
+      message: LOCAL_MAC_UPDATE_MESSAGE,
+      userInitiated: true,
+      retryable: false
+    })
+    return true
+  }
+
   protected getAutoUpdater(): ElectronAutoUpdater {
     if (!this.autoUpdater) {
       this.autoUpdater = loadElectronAutoUpdater()
