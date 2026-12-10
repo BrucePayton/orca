@@ -1,4 +1,5 @@
 import { findInterpreterEntrypointToken } from './agent-command-line-entrypoint'
+import { isDshTuiHostEntrypoint } from './dsh-tui-host-entrypoint'
 
 // DSH 0.2 accepts positional profiles; community dsh-tui/dst choose their own TUI profile.
 
@@ -59,7 +60,11 @@ export function isDshNonInteractiveCommand(tokens: readonly string[]): boolean {
   const firstProgram = programBasename(tokens[0])
   const entrypoint = findInterpreterEntrypointToken([...tokens], firstProgram)
   const programIndex = entrypoint === null ? 0 : tokens.indexOf(entrypoint)
-  if (TUI_LAUNCHER_NAMES.has(programBasename(tokens[programIndex]))) {
+  const programToken = tokens[programIndex]
+  if (
+    TUI_LAUNCHER_NAMES.has(programBasename(programToken)) ||
+    (programToken !== undefined && isDshTuiHostEntrypoint(programToken))
+  ) {
     return false
   }
   const indexOfArgs = programIndex + 1

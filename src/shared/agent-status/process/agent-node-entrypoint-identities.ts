@@ -1,4 +1,5 @@
 import type { TuiAgent } from '../../agent-launch/catalog/tui-agent'
+import { DSH_TUI_HOST_ENTRYPOINT_PATTERN } from './dsh-tui-host-entrypoint'
 
 // Node CLIs whose shims launch a generic script (cli.js, versioned index.js), so
 // only the exact install path is an authoritative identity signal.
@@ -37,6 +38,11 @@ export const EXACT_NODE_ENTRYPOINT_IDENTITIES: readonly {
     pattern: /(?:^|\/)node_modules\/@deepseek-ai\/dsh\/lib\/bin\.js$/,
     agent: 'dsh',
     processName: 'dsh'
+  },
+  {
+    pattern: DSH_TUI_HOST_ENTRYPOINT_PATTERN,
+    agent: 'dsh',
+    processName: 'dsh-tui'
   },
   // Why: Qwen's npm bin is a generic `cli-entry` script that re-runs `cli` in a child node on
   // Windows; the standalone installer ships the same pair under `qwen-code/lib/`.
