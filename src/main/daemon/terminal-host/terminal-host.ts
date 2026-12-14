@@ -14,7 +14,7 @@ import {
   createRetryableTerminalHostDisposal,
   killLiveSessionGroupsSync
 } from './terminal-host-disposal'
-import { getAliveTerminalHostSession } from './terminal-host-session-access'
+import * as access from './terminal-host-session-access'
 import { writeSessionInput } from '../sessions/session-input-path'
 import { TerminalSessionTeardown, type TerminalKillOptions } from './terminal-session-teardown'
 import { ClaimedAgentPtyOwnerRegistry } from '../../../shared/agent-session/lifecycle/leases/claimed-agent-pty-owner'
@@ -170,19 +170,23 @@ export class TerminalHost {
   }
 
   private assertCreateOrAttachAllowed(opts: InternalCreateOrAttachOptions): void {
-    assertTerminalHostCreateAllowed(opts, this.creationFenced, this.sessions.get(opts.sessionId))
+    access.assertTerminalHostCreateAllowed(
+      opts,
+      this.creationFenced,
+      this.sessions.get(opts.sessionId)
+    )
   }
 
   write(sessionId: string, data: string): void {
-    writeSessionInput(getAliveTerminalHostSession(this.sessions, sessionId), data)
+    writeSessionInput(access.getAliveTerminalHostSession(this.sessions, sessionId), data)
   }
 
   closeStartupQueryAuthority(sessionId: string): number {
-    return getAliveTerminalHostSession(this.sessions, sessionId).closeStartupQueryAuthority()
+    return access.getAliveTerminalHostSession(this.sessions, sessionId).closeStartupQueryAuthority()
   }
 
   resize(sessionId: string, cols: number, rows: number): void {
-    getAliveTerminalHostSession(this.sessions, sessionId).resize(cols, rows)
+    access.getAliveTerminalHostSession(this.sessions, sessionId).resize(cols, rows)
   }
 
   pauseProducer(sessionId: string, source?: 'stream', onStreamStall?: StreamStallHandler) {
@@ -214,7 +218,7 @@ export class TerminalHost {
   }
 
   signal(sessionId: string, sig: string): void {
-    getAliveTerminalHostSession(this.sessions, sessionId).signal(sig)
+    access.getAliveTerminalHostSession(this.sessions, sessionId).signal(sig)
   }
 
   detach(sessionId: string, token: symbol): void {
@@ -238,7 +242,7 @@ export class TerminalHost {
 
   async getCwd(sessionId: string): Promise<string | null> {
     return await resolveTerminalHostSessionCwd(
-      getAliveTerminalHostSession(this.sessions, sessionId)
+      access.getAliveTerminalHostSession(this.sessions, sessionId)
     )
   }
 
@@ -281,11 +285,11 @@ export class TerminalHost {
   }
 
   clearScrollback(sessionId: string): void {
-    getAliveTerminalHostSession(this.sessions, sessionId).clearScrollback()
+    access.getAliveTerminalHostSession(this.sessions, sessionId).clearScrollback()
   }
 
   resetInputModes(sessionId: string): void {
-    getAliveTerminalHostSession(this.sessions, sessionId).resetInputModes()
+    access.getAliveTerminalHostSession(this.sessions, sessionId).resetInputModes()
   }
 
   // Checkpoint reads tolerate sessions that have just exited.

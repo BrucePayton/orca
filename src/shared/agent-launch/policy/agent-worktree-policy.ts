@@ -36,7 +36,7 @@ ${prompt}`
 }
 
 export function applyAgentWorktreePolicyToPrompts<
-  T extends { prompt: string; draftPrompt?: string }
+  T extends { prompt: string; draftPrompt?: string | null }
 >(prompts: T, hasAgent: boolean, baseline?: string, isGit = true): T {
   if (!hasAgent) {
     return prompts

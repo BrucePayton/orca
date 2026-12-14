@@ -20,7 +20,7 @@ it('refuses a cached remote baseline when its deferred refresh failed', async ()
     fetchRemote: async () => {},
     timing: createWorktreeCreateTimingRecorder()
   })
-  await expect(refresh.finish()).rejects.toThrow(
+  await expect(refresh.finish(false)).rejects.toThrow(
     'Could not refresh base ref "origin/main" from "origin".'
   )
 })

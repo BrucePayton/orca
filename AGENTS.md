@@ -51,3 +51,19 @@ Every change must consider these areas:
 ## Git / GitHub
 
 If changing code around `git`, `gh`, source-control, or review behavior read [`docs/agents-md-refs/git-workflow.md`](./docs/agents-md-refs/git-workflow.md).
+
+# Multi-Agent & Cross-Repo Collaboration (AIFutureCity × Web × Orca)
+
+When collaborating across the three-repository ecosystem — **`ai-future-city`** (`/Users/aiassistant/Projects/MyProjects/AIFutureCity/ai-future-city`, master contract & gateway repo), **`Aifuturecity`** (`/Users/aiassistant/Projects/MyProjects/AIFutureCity-Web/Aifuturecity`, main Web portal), and **`orca`** (this repository, multi-agent execution host & Agent IDE runtime) — follow the full specification in `ai-future-city/docs/multi-repo-collaboration-spec.md` alongside all rules above:
+
+1. **Baseline & Upstream Hygiene**
+   - Default custom delivery baseline is `main` (`origin/main`), while `upstream/main` tracks `stablyai/orca`. Never force-overwrite `upstream/main` or pollute uncommitted work in the primary working tree.
+   - Read-only analysis runs directly in the current workspace. Any code modification task must create an isolated worktree from updated `origin/main` (`git worktree add -b "wt/<task-name>" "$task_dir/worktree" origin/main`), and **must immediately clean up** (`git worktree remove`, `git worktree prune`, `git branch -d "wt/<task-name>"`) once merged.
+2. **Minimize Upstream Intrusion**
+   - Implement AIFutureCity integrations (gateway task/bridge adapters, Orca Bot `SOUL.md`/`MEMORY.md` sync hooks, CLI orchestration wrappers) modularly via CLI commands, plugins, or dedicated adapter modules rather than invasive edits to core Electron/renderer internals.
+3. **Role Boundaries & Closed-Loop Handoff**
+   - **Gemini · Neon (Analysis & Contract Design)**: Read-only architecture inspection, cross-repo contract verification (CLI/RPC payloads, worktree lifecycle, bot memory schema), and root-cause analysis; produces file boundaries and acceptance criteria without editing production code.
+   - **Gemini · Carbon (Worktree Implementation)**: Implements changes inside an isolated `wt/*` worktree, passes `timeout 900 pnpm check:changed` (plus background `ORCA_BACKGROUND_LAUNCH=1` CDP/CLI proof when UI or runtime behavior changes), merges upon authorization, and cleans up the worktree immediately.
+   - **DeepSeek (`deepseek-v4.1-flash`) / Codex (Independent Verification)**: Runs independent A-class (gate/contract) and B-class (live `ai-future-city` gateway `:3001` + Orca CLI/Bot runtime + `Aifuturecity` Web portal) end-to-end acceptance; reports minimal repros and concrete evidence on failure without directly merging business code.
+4. **Serial Round Gate (Master-Initiated)**
+   - Cross-repo rounds (`P0 / P1 / ...`) are initiated by `ai-future-city` with locked contracts first. Merge order for runtime bridge changes is: **Contract lock (`ai-future-city`) → Host/CLI capability ready & SHA locked (`orca`) → Gateway adapter & Web portal consumption (`ai-future-city` → `Aifuturecity`) → Joint acceptance & `wt/*` zero-residue check**. Do not start the next cross-repo round before the current round is jointly signed off.

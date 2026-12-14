@@ -2,18 +2,20 @@ import { realpath } from 'node:fs/promises'
 import { parsePaneKey } from '../../../../shared/workspace-layout/stable-pane-id'
 import { normalizeRuntimePathForComparison } from '../../../../shared/file-access/cross-platform-path'
 import { CodexSessionResumeCoordinator } from '../../../codex/history/resume/codex-session-resume-coordinator'
-import { localAgentSessionExecutionNamespace } from '../../agent-session/ownership/agent-session-claim-identity'
-import type { AgentSessionResumeClaimSigner } from '../../agent-session/ownership/agent-session-claim-signer'
+import {
+  localAgentSessionExecutionNamespace,
+  type AgentSessionClaimSigner
+} from '../../agent-session/ownership/agent-session-claim-identity'
 import type { IPtyProvider } from '../../../providers/pty/provider-contract'
 import type { AgentSessionResumeClaims, ResumedAgentSession } from './agent-session-resume-claims'
 import { startedMainTerminalSurfaces } from '../../terminal/surface/main-terminal-surfaces'
-import type { MainTerminalRuntime } from '../../terminal/surface/main-terminal-surfaces'
 
-export type RuntimeCodexResumeHost = MainTerminalRuntime & {
+export type RuntimeCodexResumeHost = {
+  runtime: Parameters<typeof startedMainTerminalSurfaces>[0]
   getLocalProvider: () => IPtyProvider | null
-  agentSessionClaimSigner: AgentSessionResumeClaimSigner
-  agentSessionResumeClaims: AgentSessionResumeClaims
-  ptysById: ReadonlyMap<string, { ptyId: string; connected?: boolean }>
+  getClaimSigner: () => AgentSessionClaimSigner
+  getResumeClaims: () => AgentSessionResumeClaims
+  getPtysById: () => ReadonlyMap<string, { ptyId: string; connected?: boolean }>
   getAgentRowsForProviderSession: (
     agent: 'codex',
     providerSession: ResumedAgentSession['providerSession']
@@ -24,7 +26,7 @@ export type RuntimeCodexResumeHost = MainTerminalRuntime & {
     providerSession?: ResumedAgentSession['providerSession']
   }[]
   paneHoldsSession: (paneKey: string) => boolean
-  checkHookAgentPresenceFn?: ((paneKey: string, timeoutMs: number) => Promise<unknown>) | null
+  checkHookAgentPresence: (paneKey: string, timeoutMs: number) => Promise<unknown>
 }
 
 export function createRuntimeCodexResumeCoordinator(
@@ -33,7 +35,7 @@ export function createRuntimeCodexResumeCoordinator(
   return new CodexSessionResumeCoordinator({
     getProvider: () => host.getLocalProvider(),
     claimFor: (canonicalWorktreeId, providerSession, codexHome) =>
-      host.agentSessionClaimSigner.createClaim({
+      host.getClaimSigner().createClaim({
         namespace: {
           ...localAgentSessionExecutionNamespace('codex'),
           providerRoot: `codex-home:${codexHome}`
@@ -42,7 +44,7 @@ export function createRuntimeCodexResumeCoordinator(
         canonicalWorktreeId
       }),
     ownerPane: (owner) => {
-      const surfaces = startedMainTerminalSurfaces(host)
+      const surfaces = startedMainTerminalSurfaces(host.runtime)
       const pane = parsePaneKey(owner.paneKey ?? '')
       if (
         !surfaces ||
@@ -63,7 +65,7 @@ export function createRuntimeCodexResumeCoordinator(
       if (binding.ptyId !== owner.ptyId) {
         return binding.starting ? { kind: 'unknown' } : { kind: 'absent' }
       }
-      const pty = host.ptysById.get(owner.ptyId)
+      const pty = host.getPtysById().get(owner.ptyId)
       return {
         kind: 'bound',
         connected: Boolean(!binding.hasStatus && pty?.ptyId === owner.ptyId && pty.connected)
@@ -71,7 +73,7 @@ export function createRuntimeCodexResumeCoordinator(
     },
     findPaneOwner: async (args) => {
       const session = { agent: 'codex' as const, providerSession: args.providerSession }
-      const held = host.agentSessionResumeClaims.owner(session)
+      const held = host.getResumeClaims().owner(session)
       if (
         held &&
         held.paneKey !== args.ownPaneKey &&
@@ -94,7 +96,7 @@ export function createRuntimeCodexResumeCoordinator(
         ) {
           continue
         }
-        const presence = await host.checkHookAgentPresenceFn?.(row.paneKey, 0).catch(() => null)
+        const presence = await host.checkHookAgentPresence(row.paneKey, 0).catch(() => null)
         if (presence !== 'exited') {
           return {
             executionHostId: 'local',
@@ -109,7 +111,7 @@ export function createRuntimeCodexResumeCoordinator(
 }
 
 export async function createRuntimeCodexSessionResumeClaim(
-  signer: AgentSessionResumeClaimSigner,
+  signer: AgentSessionClaimSigner,
   codexHome: string,
   providerSession: ResumedAgentSession['providerSession'],
   canonicalWorktreeId: string

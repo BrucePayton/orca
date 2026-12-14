@@ -93,7 +93,11 @@ export const codexTerminalCommands = defineFixture({
             skillsEnabled: true,
             skillStatus: 'ready',
             items: buildNativeChatPickerItems(
-              structuredSessionSlashCommands('codex', ['clear', 'compact'], [], false, true, true),
+              structuredSessionSlashCommands('codex', ['clear', 'compact'], [], {
+                compactInstructions: false,
+                interactionModeSupported: true,
+                mcpPanel: true
+              }),
               [],
               'permissions',
               '$'

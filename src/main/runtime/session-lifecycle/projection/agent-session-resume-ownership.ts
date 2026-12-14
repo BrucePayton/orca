@@ -37,7 +37,18 @@ export type PaneResumeStartup = MobileTerminalResumeCommand & {
   resumeClaim: AgentSessionResumeClaim
 }
 export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRuntimeWithApplyMobileSessionTabNavigation {
-  private readonly codexResumeCoordinator = createRuntimeCodexResumeCoordinator(this)
+  private readonly codexResumeCoordinator = createRuntimeCodexResumeCoordinator({
+    runtime: this,
+    getLocalProvider: () => this.getLocalProvider(),
+    getClaimSigner: () => this.agentSessionClaimSigner,
+    getResumeClaims: () => this.agentSessionResumeClaims,
+    getPtysById: () => this.ptysById,
+    getAgentRowsForProviderSession: (agent, session) =>
+      this.getAgentRowsForProviderSession(agent, session),
+    paneHoldsSession: (paneKey) => this.paneHoldsSession(paneKey),
+    checkHookAgentPresence: (paneKey, timeoutMs) =>
+      this.checkHookAgentPresenceFn?.(paneKey, timeoutMs) ?? Promise.resolve(null)
+  })
 
   inspectCodexSessionResume(args: CodexSessionResumeInspection) {
     return this.codexResumeCoordinator.inspect(args)

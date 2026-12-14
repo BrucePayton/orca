@@ -106,7 +106,9 @@ export function structuredSessionSlashCommands(
   const offered = new Set(hostOwned.map(({ name }) => name))
   const commands = [
     ...hostOwned,
-    ...sessionSlashCommandSuggestions(menuAgent, reported).filter(({ name }) => !offered.has(name))
+    ...sessionSlashCommandSuggestions(menuAgent, reported ?? []).filter(
+      ({ name }) => !offered.has(name)
+    )
   ]
   if (menuAgent !== 'codex') {
     return commands

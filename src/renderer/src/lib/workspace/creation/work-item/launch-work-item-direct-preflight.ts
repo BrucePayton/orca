@@ -200,8 +200,9 @@ export function prepareDirectLaunchContext(
   store: AppState,
   args: Pick<
     LaunchWorkItemDirectArgs,
-    'repoId' | 'launchPlatform' | 'openModalFallback' | 'baseBranch' | 'item'
-  >
+    'repoId' | 'launchPlatform' | 'openModalFallback' | 'baseBranch'
+  > &
+    Partial<Pick<LaunchWorkItemDirectArgs, 'item'>>
 ) {
   const owner = resolveDirectLaunchOwnerRow(store.repos, args.repoId)
   if (!owner) {
@@ -212,6 +213,7 @@ export function prepareDirectLaunchContext(
   if (
     repo.kind !== 'folder' &&
     !args.baseBranch?.trim() &&
+    args.item &&
     getDirectWorkItemIdentity(args.item).itemType !== 'pr'
   ) {
     args.openModalFallback()

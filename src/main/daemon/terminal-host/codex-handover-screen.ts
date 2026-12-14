@@ -37,10 +37,11 @@ export function codexHandoverComposerReady(session: Session, expectedDraft?: '/q
   if (status === 'working') {
     return false
   }
-  const veto = readScreenInputVeto('codex', () => ({
+  const readScreen = () => ({
     lines: painted,
     alternateScreen: snapshot.modes.alternateScreen
-  }))
+  })
+  const veto = readScreenInputVeto('codex', readScreen, readScreen)
   if (veto === true) {
     return false
   }
