@@ -1,8 +1,8 @@
 import type { QuickCreationExecutionInput } from '../composer-model'
 
 import { resolveQuickCreateLinkedWorkItemPrompt } from '@/lib/work-items/linked-work-item-context'
-import { useCallback } from 'react'
-import { withAgentWorktreePolicy } from '../../../../../shared/agent-launch/policy/agent-worktree-policy'
+import { useCallback, useState } from 'react'
+import { applyAgentWorktreePolicyToPrompts as applyPolicy } from '../../../../../shared/agent-launch/policy/agent-worktree-policy'
 import type { TuiAgent } from '../../../../../shared/agent-launch/catalog/tui-agent'
 import type { WorktreeCreationRequest } from '@/lib/workspace/creation/pending-worktree-creation'
 import { useAppStore } from '@/store/index'
@@ -10,8 +10,10 @@ import { isWorkspaceStatusAllowedOnHost } from '@/store/workspaces/status/host-w
 import { settleComposerSubmit } from '@/lib/workspace/creation/composer-submit-cancellation'
 import { runBackgroundWorktreeCreation } from '@/lib/workspace/creation/worktree-creation-flow'
 import type { ComposerCreateHandoff } from '@/lib/workspace/creation/composer-create-handoff'
+import { createRepeatCreateTracker } from '@/lib/workspace/creation/create-more-telemetry'
 import { translate } from '@/i18n/i18n'
 import { prepareQuickComposerStartup } from './quick-startup-plan'
+import * as memberDraftStore from '@/components/new-workspace/branch-selection/composer-member-base-branches-draft'
 import { buildQuickCreationRequest, type QuickSubmitOptions } from './quick-creation-request'
 import type { PendingSmartGitHubSubmitResolution } from '../linked-work-items/source-selection-decisions'
 import { resolveAgentSessionLaunchRoute } from '@/lib/agent-session/launch/routing/agent-session-launch-plan'
@@ -48,6 +50,8 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
     telemetrySource
   } = input
 
+  const [onWorktreeCreated] = useState(createRepeatCreateTracker)
+
   const executeQuickCreation = useCallback(
     async (
       smartGitHubResolution: PendingSmartGitHubSubmitResolution,
@@ -56,8 +60,16 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       workspaceRunContext: WorktreeCreationRequest['workspaceRunContext'],
       repoId: string,
       options?: QuickSubmitOptions,
-      handoff?: ComposerCreateHandoff
+      handoff?: ComposerCreateHandoff,
+      memberDraft?: Pick<WorktreeCreationRequest, 'memberBaseBranches' | 'selectedGitMemberIds'>
     ): Promise<void> => {
+      const activeProjectId =
+        workspaceRunContext?.projectId ??
+        (selectedWorkspaceTarget.status === 'ready'
+          ? selectedWorkspaceTarget.target.projectId
+          : null)
+      const { memberBaseBranches, selectedGitMemberIds } =
+        memberDraft ?? memberDraftStore.getComposerMemberDraft(activeProjectId)
       const prepared = await prepareQuickSubmit(
         smartGitHubResolution,
         requestedAgent,
@@ -91,20 +103,13 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         trimmedNote
       } = prepared
 
-      const promptLinkedWorkItem = agent === null ? null : submitLinkedWorkItem
-
-      const linkedPrompt = resolveQuickCreateLinkedWorkItemPrompt(promptLinkedWorkItem, trimmedNote)
-      const policyContext = {
-        baseline: submitCompareBaseRef ?? submitBaseBranch,
-        workspaceKind: selectedRepoIsGit ? ('git-worktree' as const) : ('folder' as const)
-      }
-      const quickPrompt = agent
-        ? withAgentWorktreePolicy(linkedPrompt.prompt, policyContext)
-        : linkedPrompt.prompt
-      const quickDraftPrompt =
-        agent && linkedPrompt.draftPrompt
-          ? withAgentWorktreePolicy(linkedPrompt.draftPrompt, policyContext)
-          : linkedPrompt.draftPrompt
+      const prompts = applyPolicy(
+        resolveQuickCreateLinkedWorkItemPrompt(agent && submitLinkedWorkItem, trimmedNote),
+        Boolean(agent),
+        submitCompareBaseRef ?? submitBaseBranch,
+        selectedRepoIsGit
+      )
+      const { prompt: quickPrompt, draftPrompt: quickDraftPrompt } = prompts
 
       const startupPolicySettlement = await settleComposerSubmit(
         persistSetupAgentStartupPolicy(),
@@ -197,6 +202,8 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         displayNameKind: createDisplayName ? (nameIsAutoManaged ? 'generated' : 'user') : undefined,
         selectedRepoIsGit,
         baseBranch: submitBaseBranch,
+        memberBaseBranches,
+        selectedGitMemberIds,
         compareBaseRef: submitCompareBaseRef,
         setupDecision: effectiveSetupDecision,
         sparseDirectories: selectedRepoIsGit && sparseEnabled ? normalizedSparseDirectories : null,
@@ -259,7 +266,9 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       if (persistDraft) {
         clearNewWorkspaceDraft()
       }
+      memberDraftStore.clearComposerMemberBaseBranches(activeProjectId)
 
+      request.onWorktreeCreated = onWorktreeCreated
       if (handoff) {
         handoff.start(request)
       } else {
@@ -288,6 +297,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       linkedGitLabMR,
       normalizedSparseDirectories,
       onCreated,
+      onWorktreeCreated,
       parentWorktreeId,
       persistDraft,
       persistSetupAgentStartupPolicy,
@@ -309,7 +319,5 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
     ]
   )
 
-  return {
-    executeQuickCreation
-  }
+  return { executeQuickCreation }
 }

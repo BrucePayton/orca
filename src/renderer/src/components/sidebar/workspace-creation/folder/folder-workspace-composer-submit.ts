@@ -1,9 +1,6 @@
 import { withAgentWorktreePolicy } from '../../../../../../shared/agent-launch/policy/agent-worktree-policy'
 import { toast } from 'sonner'
-import {
-  buildFolderWorkspaceStartupPayload,
-  buildFolderWorkspaceHostStartupPayload
-} from './folder-workspace-startup-payload'
+import * as payload from './folder-workspace-startup-payload'
 import { reviewSetupTrustMismatch } from '@/store/slices/worktrees/create/created-worktree-setup-trust'
 import { projectGroupHookTrustKey } from '../../../../../../shared/workspace-setup/hooks/workspace-hook-owner'
 import { folderWorkspaceToWorktree } from '../../../../../../shared/folder-workspaces/folder-workspace-worktree'
@@ -14,6 +11,8 @@ import { seedNativeChatLaunchDraftForAgentTab } from '@/lib/agent-session/launch
 import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../../shared/identifiers/non-secure-context-uuid'
 import { buildAgentStartupPlan } from '../../../../../../shared/agent-launch/startup/tui-agent-startup'
 import { activateAndRevealFolderWorkspace } from '@/lib/workspace/activation/worktree-activation'
+import { claimCreatedWorkspaceInCurrentWindow } from '@/lib/workspace/ownership/claim-created-in-window'
+import { isWorkspaceWindow } from '@/lib/workspace/ownership/window-ownership-client'
 import { folderWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
 import {
   resolveFolderWorkspaceName,
@@ -194,7 +193,7 @@ export async function submitFolderWorkspaceCreate({
     ...(setupSupported && structuredLaunch ? { agentLaunchMode: 'structured' as const } : {}),
     ...(hostStartsTerminal
       ? {
-          ...buildFolderWorkspaceHostStartupPayload({
+          ...payload.buildFolderWorkspaceHostStartupPayload({
             quickAgent,
             note: taskPrompt,
             launchDraftPrompt,
@@ -217,6 +216,12 @@ export async function submitFolderWorkspaceCreate({
     return false
   }
   const workspace = result.folderWorkspace
+  if (isWorkspaceWindow()) {
+    await claimCreatedWorkspaceInCurrentWindow({
+      hostId: getRepoExecutionHostId(projectGroup),
+      workspaceKey: folderWorkspaceKey(workspace.id)
+    })
+  }
   reviewSetupTrustMismatch(
     useAppStore.getState,
     projectGroupHookTrustKey(projectGroup),
@@ -228,7 +233,7 @@ export async function submitFolderWorkspaceCreate({
   )
   const launchFailed = isCancelled()
 
-  const startup = buildFolderWorkspaceStartupPayload({
+  const startup = payload.buildFolderWorkspaceStartupPayload({
     quickAgent,
     startupPlan,
     launchInputs,

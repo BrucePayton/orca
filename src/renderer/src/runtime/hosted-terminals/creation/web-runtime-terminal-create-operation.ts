@@ -36,7 +36,6 @@ import type {
   CreateWebRuntimeSessionTerminalOnHostArgs
 } from './terminal-create-contracts'
 import {
-  readActiveWorkspaceSelection,
   restoreActiveWorkspaceSelection,
   selectWebRuntimeSessionWorktree,
   type WebRuntimeSessionWorkspaceSelectionRollback
@@ -45,7 +44,10 @@ import {
   createdTerminalLeafId,
   readCreatedAgentTerminalIdentity
 } from './web-runtime-terminal-identity'
-import { settleWebRuntimeTerminalPlacement } from '../placement/web-runtime-terminal-placement-settlement'
+import {
+  activateFrameDrawnCreatedTerminal,
+  settleWebRuntimeTerminalPlacement
+} from '../placement/web-runtime-terminal-placement-settlement'
 import { buildPlainCreateTerminalParams } from './web-runtime-plain-terminal-create-params'
 import {
   createAgentSessionTrustWorktreeOptions,
@@ -72,15 +74,7 @@ export async function createWebRuntimeSessionTerminalResult(
 
   let workspaceSelectionRollback: WebRuntimeSessionWorkspaceSelectionRollback | null = null
   if (args.selectWorktree !== false) {
-    const previous = readActiveWorkspaceSelection()
-    selectWebRuntimeSessionWorktree(args.worktreeId, environmentId)
-    workspaceSelectionRollback = {
-      previous,
-      applied: {
-        worktreeId: args.worktreeId,
-        executionHostId: toRuntimeExecutionHostId(environmentId)
-      }
-    }
+    workspaceSelectionRollback = selectWebRuntimeSessionWorktree(args.worktreeId, environmentId)
   }
   let hostCreated = false
   let createdTabId: string | undefined
@@ -254,6 +248,9 @@ export async function createWebRuntimeSessionTerminalResult(
       // Require a post-create list; deduped in-flight lists may predate placement.
       ...(placementTabId ? { afterCurrentInFlight: true } : {})
     })
+    if (!placementTabId && createdTabId && args.activate !== false) {
+      await activateFrameDrawnCreatedTerminal(environmentId, args.worktreeId, createdTabId)
+    }
     if (placementTabId) {
       await settleWebRuntimeTerminalPlacement(
         environmentId,

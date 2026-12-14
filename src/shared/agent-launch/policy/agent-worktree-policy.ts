@@ -34,3 +34,22 @@ These instructions are guidance, not evidence that any check has passed. If no t
 
 ${prompt}`
 }
+
+export function applyAgentWorktreePolicyToPrompts<
+  T extends { prompt: string; draftPrompt?: string }
+>(prompts: T, hasAgent: boolean, baseline?: string, isGit = true): T {
+  if (!hasAgent) {
+    return prompts
+  }
+  const context: AgentWorktreePolicyContext = {
+    baseline,
+    workspaceKind: isGit ? 'git-worktree' : 'folder'
+  }
+  return {
+    ...prompts,
+    prompt: withAgentWorktreePolicy(prompts.prompt, context),
+    ...(prompts.draftPrompt
+      ? { draftPrompt: withAgentWorktreePolicy(prompts.draftPrompt, context) }
+      : {})
+  }
+}

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -7,6 +7,13 @@ import {
   resolveCodexSessionResumeProvenance,
   resolveTrustedCodexSessionResumeHome
 } from './codex-session-resume-home'
+import { realpath } from 'node:fs/promises'
+import type * as FsPromises from 'node:fs/promises'
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof FsPromises>()
+  return { ...fs, realpath: vi.fn(fs.realpath) }
+})
 
 const tempRoots: string[] = []
 
@@ -23,6 +30,80 @@ afterEach(() => {
 })
 
 describe('resolveTrustedCodexSessionResumeHome', () => {
+  it('trusts a canonical rollout under a junction-backed home and rejects a dated directory escape', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'orca-codex-junction-')))
+    tempRoots.push(root)
+    const physicalHome = join(root, 'physical-home')
+    const homePath = join(root, '.codex')
+    const rollout = join('2026', '12', '04', 'rollout-a.jsonl')
+    const physicalSessions = join(root, 'CodexHistory')
+    const physicalPath = join(physicalSessions, rollout)
+    mkdirSync(join(physicalPath, '..'), { recursive: true })
+    writeFileSync(physicalPath, '{}\n')
+    mkdirSync(physicalHome)
+    symlinkSync(physicalSessions, join(physicalHome, 'sessions'), 'junction')
+    symlinkSync(physicalHome, homePath, 'junction')
+    const outside = join(root, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'rollout-a.jsonl'), '{}\n')
+    symlinkSync(outside, join(physicalSessions, '2026', '12', '05'), 'junction')
+    const wslHome = String.raw`\\wsl$\OrcaFixture\home\fixture\.codex`
+    vi.mocked(realpath).mockClear()
+
+    const find = (transcriptPath: string) =>
+      findTrustedCodexSessionResume({
+        sessionId: 'session-a',
+        transcriptPath,
+        trustedCodexHomes: [wslHome, homePath],
+        ...withoutHomeRanking
+      })
+    const canonicalRollout = process.platform === 'win32' ? `\\\\?\\${physicalPath}` : physicalPath
+    await expect(find(canonicalRollout)).resolves.toEqual({
+      homePath,
+      transcriptPath: join(homePath, 'sessions', rollout)
+    })
+    const escape = join(homePath, 'sessions', '2026', '12', '05', 'rollout-a.jsonl')
+    await expect(find(escape)).resolves.toBeNull()
+    const forkHome = (transcriptPath: string) =>
+      resolveTrustedCodexSessionResumeHome({
+        transcriptPath,
+        trustedCodexHomes: [wslHome, homePath]
+      })
+    await expect(forkHome(canonicalRollout)).resolves.toBe(homePath)
+    await expect(forkHome(escape)).resolves.toBeNull()
+    expect(realpath).not.toHaveBeenCalledWith(join(wslHome, 'sessions'))
+  })
+
+  it('prefers the selected-account home over list order on canonical junction fallback', async () => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'orca-codex-junction-rank-')))
+    tempRoots.push(root)
+    const physicalSessions = join(root, 'shared-sessions')
+    const rollout = join('2026', '12', '04', 'rollout-a.jsonl')
+    const physicalPath = join(physicalSessions, rollout)
+    mkdirSync(join(physicalPath, '..'), { recursive: true })
+    writeFileSync(physicalPath, '{}\n')
+    const systemHome = join(root, 'system-home')
+    const selectedHome = join(root, 'selected-home')
+    mkdirSync(systemHome)
+    mkdirSync(selectedHome)
+    symlinkSync(physicalSessions, join(systemHome, 'sessions'), 'junction')
+    symlinkSync(physicalSessions, join(selectedHome, 'sessions'), 'junction')
+
+    await expect(
+      findTrustedCodexSessionResume({
+        sessionId: 'session-a',
+        transcriptPath: process.platform === 'win32' ? `\\\\?\\${physicalPath}` : physicalPath,
+        trustedCodexHomes: [systemHome, selectedHome],
+        getSelectedAccountCodexHome: () => selectedHome,
+        systemCodexHomePath: systemHome,
+        sharedRuntimeCodexHomePath: null
+      })
+    ).resolves.toEqual({
+      homePath: selectedHome,
+      transcriptPath: join(selectedHome, 'sessions', rollout)
+    })
+  })
+
   it('rejects unsafe or unrelated Windows namespace paths before probing files', async () => {
     const fileIsRegular = vi.fn((): boolean => true)
     const trustedCodexHomes = ['C:\\Users\\Example\\.codex']
@@ -207,6 +288,41 @@ describe('resolveCodexSessionResumeProvenance', () => {
         sessionId,
         transcriptPath: removed.rolloutPath,
         trustedCodexHomes: [trusted],
+        ...withoutHomeRanking
+      })
+    ).resolves.toEqual({ outcome: 'fresh', claimedCodexProvenance: true })
+  })
+
+  it('keeps literal backslashes in POSIX transcript paths when checking rollout provenance', async () => {
+    const sessionId = '019f81b9-19a9-7651-a8d1-352d9420bd11'
+    const trusted = ['/Users/example/.codex']
+
+    await expect(
+      resolveCodexSessionResumeProvenance({
+        sessionId,
+        transcriptPath: '/tmp/other-agent/sessions\\2026\\07\\20\\rollout-note.jsonl',
+        trustedCodexHomes: trusted,
+        fileIsRegular: () => false,
+        ...withoutHomeRanking
+      })
+    ).resolves.toEqual({ outcome: 'fresh', claimedCodexProvenance: false })
+
+    await expect(
+      resolveCodexSessionResumeProvenance({
+        sessionId,
+        transcriptPath: '/removed/.codex/sessions/2026/07/20/rollout-foo\\bar.jsonl',
+        trustedCodexHomes: trusted,
+        fileIsRegular: () => false,
+        ...withoutHomeRanking
+      })
+    ).resolves.toEqual({ outcome: 'fresh', claimedCodexProvenance: true })
+
+    await expect(
+      resolveCodexSessionResumeProvenance({
+        sessionId,
+        transcriptPath: 'C:\\removed\\.codex\\sessions\\2026\\07\\20\\rollout-win.jsonl',
+        trustedCodexHomes: trusted,
+        fileIsRegular: () => false,
         ...withoutHomeRanking
       })
     ).resolves.toEqual({ outcome: 'fresh', claimedCodexProvenance: true })

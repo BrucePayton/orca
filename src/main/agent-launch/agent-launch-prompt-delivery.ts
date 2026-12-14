@@ -20,10 +20,20 @@ function structuredLaunchSubmitText(intent: Pick<AgentLaunchIntent, 'prompt'>): 
     : undefined
 }
 
+export function launchDraftText(intent: Pick<AgentLaunchIntent, 'prompt'>): string | undefined {
+  return intent.prompt?.delivery === 'draft' && intent.prompt.text.trim().length > 0
+    ? intent.prompt.text
+    : undefined
+}
+
 export function launchPromptCreateInputs(
   intent: Pick<AgentLaunchIntent, 'prompt'>,
   signal?: AbortSignal
-): { firstMessage?: StructuredAgentSessionFirstMessage; signal?: AbortSignal } {
+): {
+  firstMessage?: StructuredAgentSessionFirstMessage
+  withoutPrompt?: true
+  signal?: AbortSignal
+} {
   const text = structuredLaunchSubmitText(intent)
   return text !== undefined
     ? {
@@ -33,7 +43,7 @@ export function launchPromptCreateInputs(
         },
         ...(signal ? { signal } : {})
       }
-    : {}
+    : { withoutPrompt: true as const }
 }
 
 export const HANDED_TO_TERMINAL: AgentLaunchPromptDisposal = { outcome: 'handed-to-terminal' }
@@ -105,6 +115,18 @@ function launchSubmitText(intent: AgentLaunchIntent): string | undefined {
 export function argvLaunchPrompt(intent: AgentLaunchIntent): string | undefined {
   const text = launchSubmitText(intent)
   return text && agentPromptRidesLaunchCommand(intent.agent) ? text : undefined
+}
+
+export function terminalPromptCreateInputs(intent: AgentLaunchIntent): {
+  startupPrompt?: string
+  startupDraft?: string
+} {
+  const startupPrompt = argvLaunchPrompt(intent)
+  const startupDraft = launchDraftText(intent)
+  return {
+    ...(startupPrompt ? { startupPrompt } : {}),
+    ...(startupDraft ? { startupDraft } : {})
+  }
 }
 
 export function launchCommandPrompt(

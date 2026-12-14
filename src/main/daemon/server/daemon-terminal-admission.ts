@@ -29,6 +29,7 @@ import {
 import type { DaemonRequest } from '../protocol/daemon-rpc-contract'
 import type { HostTerminalUsage } from '../../../shared/terminal/runtime-policy/terminal-limit-policy'
 import { TerminalAttachCanceledError } from '../protocol/daemon-errors'
+import { getLastRustPtyHostLaunchStatus } from '../../pty/rust-pty-host/pty-backend'
 import { sessionExitCauseLogFields } from '../observability/session-exit-log-fields'
 
 type CreateOrAttachRequest = Extract<DaemonRequest, { type: 'createOrAttach' }>
@@ -138,6 +139,9 @@ export class DaemonTerminalAdmission {
         terminalWindowsPowerShellImplementation: payload.terminalWindowsPowerShellImplementation,
         shellReadySupported: payload.shellReadySupported,
         historySeedChunks,
+        ...(process.platform !== 'win32' && payload.historySeedAfterContent === true
+          ? { historySeedAfterContent: true }
+          : {}),
         startupIngress: parsePtyStartupIngressIntent(payload.startupIngress),
         ...(payload.shellReadyTimeoutMs !== undefined
           ? { shellReadyTimeoutMs: payload.shellReadyTimeoutMs }
@@ -186,6 +190,7 @@ export class DaemonTerminalAdmission {
       sessionId: routedSessionId,
       pid: result.pid
     })
+    const rustPtyHostLaunch = getLastRustPtyHostLaunchStatus()
     return {
       isNew: result.isNew,
       snapshot: result.snapshot,
@@ -196,13 +201,22 @@ export class DaemonTerminalAdmission {
       ...(result.launchNote !== undefined ? { launchNote: result.launchNote } : {}),
       wslDistro: result.wslDistro,
       ...(result.historySeeded !== undefined ? { historySeeded: result.historySeeded } : {}),
+      ...(result.historySeedShellPosition
+        ? { historySeedShellPosition: result.historySeedShellPosition }
+        : {}),
       ...(result.agentSessionEnsure ? { agentSessionEnsure: result.agentSessionEnsure } : {}),
       ...(result.cwdReadableByDaemon !== undefined
         ? { cwdReadableByDaemon: result.cwdReadableByDaemon }
         : {}),
       ...(result.inputClosed ? { inputClosed: true as const } : {}),
+      ...(rustPtyHostLaunch ? { rustPtyHostLaunch } : {}),
       // The gate's count as this spawn left it, so a start can report it with no request of its own.
-      ...(result.isNew ? { hostTerminalUsage: this.options.hostTerminalUsage() } : {})
+      ...(result.isNew
+        ? {
+            hostTerminalUsage: this.options.hostTerminalUsage(),
+            releaseUsersRecorded: true as const
+          }
+        : {})
     }
   }
 

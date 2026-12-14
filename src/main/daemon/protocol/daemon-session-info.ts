@@ -21,6 +21,8 @@ export type SessionInfo = {
   cols: number
   rows: number
   createdAt: number
+  emulatorState?: 'resident' | 'suspended'
+  suspendedBytes?: number
   agentSessionOwners?: AgentSessionOwnerBinding[]
   codexSessionIdentity?: CodexSessionHandoverIdentity
 }

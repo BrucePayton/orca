@@ -1,8 +1,14 @@
 // Share recorded-session ownership checks and in-flight claims between pane reopen and targeted resume.
 
 import { findPaneSleepingRecord } from './pane-sleeping-record'
+import { refusesPaneResume } from '../../../agent-hooks/server/pane-agent-identity'
 import { hookRowPaneResumeRecord, isPaneLocalHookRow } from './hook-row-pane-resume-record'
-import { makePaneKey, parsePaneKey } from '../../../../shared/workspace-layout/stable-pane-id'
+import {
+  paneResumeHintRecord,
+  type PaneResumeHint
+} from '../../../../shared/agent-session/lifecycle/resume/pane-resume-hint'
+import { makePaneKey } from '../../../../shared/workspace-layout/stable-pane-id'
+import { paneHoldsSession } from '../../terminal/surface/main-terminal-surfaces'
 import { OrcaRuntimeWithApplyMobileSessionTabNavigation } from './apply-mobile-session-tab-navigation'
 import type { RuntimeMobileSessionTerminalTab } from '../../../../shared/remote-runtime/session-graph/runtime-mobile-session-tab-contracts'
 import type { SleepingAgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-resume'
@@ -20,115 +26,34 @@ import {
   type AgentSessionResumeHold,
   type ResumedAgentSession
 } from './agent-session-resume-claims'
+import type { CodexSessionResumeInspection } from '../../../codex/history/resume/codex-session-resume-coordinator'
 import {
-  CodexSessionResumeCoordinator,
-  type CodexSessionResumeInspection
-} from '../../../codex/history/resume/codex-session-resume-coordinator'
-import { localAgentSessionExecutionNamespace } from '../../agent-session/ownership/agent-session-claim-identity'
-import { realpath } from 'node:fs/promises'
-import { normalizeRuntimePathForComparison } from '../../../../shared/file-access/cross-platform-path'
-import { startedMainTerminalSurfaces } from '../../terminal/surface/main-terminal-surfaces'
+  createRuntimeCodexResumeCoordinator,
+  createRuntimeCodexSessionResumeClaim
+} from './runtime-codex-resume-coordinator'
 
 /** A pane's resume launch, holding the conversation until the pane's spawn binds or releases it. */
 export type PaneResumeStartup = MobileTerminalResumeCommand & {
   resumeClaim: AgentSessionResumeClaim
 }
 export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRuntimeWithApplyMobileSessionTabNavigation {
-  private readonly codexResumeCoordinator = new CodexSessionResumeCoordinator({
-    getProvider: () => this.getLocalProvider(),
-    claimFor: (canonicalWorktreeId, providerSession, codexHome) =>
-      this.agentSessionClaimSigner.createClaim({
-        namespace: {
-          ...localAgentSessionExecutionNamespace('codex'),
-          providerRoot: `codex-home:${codexHome}`
-        },
-        identity: { agent: 'codex', providerSession },
-        canonicalWorktreeId
-      }),
-    ownerPane: (owner) => {
-      const surfaces = startedMainTerminalSurfaces(this)
-      const pane = parsePaneKey(owner.paneKey ?? '')
-      if (
-        !surfaces ||
-        !pane ||
-        !owner.ptyId ||
-        !owner.workspaceId ||
-        !surfaces.ownsWorkspace(owner.workspaceId)
-      ) {
-        return { kind: 'unknown' }
-      }
-      const binding = surfaces.paneOf(pane.tabId, pane.leafId)
-      if (!binding) {
-        return { kind: 'absent' }
-      }
-      if (!binding.ptyId) {
-        return { kind: 'unbound' }
-      }
-      if (binding.ptyId !== owner.ptyId) {
-        return binding.starting ? { kind: 'unknown' } : { kind: 'absent' }
-      }
-      const pty = this.ptysById.get(owner.ptyId)
-      return {
-        kind: 'bound',
-        connected: Boolean(!binding.hasStatus && pty?.ptyId === owner.ptyId && pty.connected)
-      }
-    },
-    findPaneOwner: async (args) => {
-      const session = { agent: 'codex' as const, providerSession: args.providerSession }
-      const held = this.agentSessionResumeClaims.owner(session)
-      if (
-        held &&
-        held.paneKey !== args.ownPaneKey &&
-        held.providerSession.transcriptPath &&
-        args.providerSession.transcriptPath &&
-        normalizeRuntimePathForComparison(held.providerSession.transcriptPath) ===
-          normalizeRuntimePathForComparison(args.providerSession.transcriptPath)
-      ) {
-        return { executionHostId: 'local', paneKey: held.paneKey }
-      }
-      for (const row of this.getAgentRowsForProviderSession('codex', args.providerSession)) {
-        if (
-          row.paneSleep ||
-          row.paneKey === args.ownPaneKey ||
-          !this.paneHoldsSession(row.paneKey) ||
-          !row.providerSession?.transcriptPath ||
-          !args.providerSession.transcriptPath ||
-          normalizeRuntimePathForComparison(row.providerSession.transcriptPath) !==
-            normalizeRuntimePathForComparison(args.providerSession.transcriptPath)
-        ) {
-          continue
-        }
-        const presence = await this.checkHookAgentPresenceFn?.(row.paneKey, 0).catch(() => null)
-        if (presence !== 'exited') {
-          return {
-            executionHostId: 'local',
-            paneKey: row.paneKey,
-            ...(row.worktreeId ? { workspaceId: row.worktreeId } : {})
-          }
-        }
-      }
-      return null
-    }
-  })
+  private readonly codexResumeCoordinator = createRuntimeCodexResumeCoordinator(this)
 
   inspectCodexSessionResume(args: CodexSessionResumeInspection) {
     return this.codexResumeCoordinator.inspect(args)
   }
 
-  async createCodexSessionResumeClaim(
+  createCodexSessionResumeClaim(
     codexHome: string,
     providerSession: ResumedAgentSession['providerSession'],
     canonicalWorktreeId: string
   ) {
-    const home = normalizeRuntimePathForComparison(await realpath(codexHome))
-    return this.agentSessionClaimSigner.createClaim({
-      namespace: {
-        ...localAgentSessionExecutionNamespace('codex'),
-        providerRoot: `codex-home:${home}`
-      },
-      identity: { agent: 'codex', providerSession },
+    return createRuntimeCodexSessionResumeClaim(
+      this.agentSessionClaimSigner,
+      codexHome,
+      providerSession,
       canonicalWorktreeId
-    })
+    )
   }
 
   protected abstract resolveMobileSessionResumeCommand(
@@ -159,9 +84,12 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
 
   /** Whether main resumes this record into its pane. */
   protected isPaneOwnedResumeRecord(record: SleepingAgentSessionRecord): boolean {
-    // Originless legacy records prove no pane/host ownership; retain them for window cleanup (#29303).
+    // Originless legacy records (#29303) are the window's to clean up, unless main holds their pane.
     return (
-      record.origin === 'live' || record.origin === 'quit' || record.origin === 'worktree-sleep'
+      record.origin === 'live' ||
+      record.origin === 'quit' ||
+      record.origin === 'worktree-sleep' ||
+      (record.origin === undefined && this.mainHoldsSleptPane(record.worktreeId, record.paneKey))
     )
   }
 
@@ -172,50 +100,69 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
    */
   protected async resolvePaneOwnedResumeStartup(
     worktreeId: string,
-    tab: RuntimeMobileSessionTerminalTab
+    tab: RuntimeMobileSessionTerminalTab,
+    clientHint?: PaneResumeHint
   ): Promise<PaneResumeStartup | Record<string, never> | undefined> {
     const stored = this.getPaneSleepingAgentRecord(worktreeId, tab)
-    const identity = this.readPaneAgentIdentity(makePaneKey(tab.parentTabId, tab.leafId), stored)
-    if (identity?.ended || identity?.executionHost === 'shared') {
+    const stablePaneKey = makePaneKey(tab.parentTabId, tab.leafId)
+    const identity = this.readPaneAgentIdentity(stablePaneKey, stored)
+    if (refusesPaneResume(identity)) {
       return {}
     }
-    const record = stored
-      ? this.isPaneOwnedResumeRecord(stored)
-        ? stored
-        : null
+    const rows = this.getAgentProviderSessionRowsForPaneFn?.(stablePaneKey) ?? []
+    const fromHookRows = stored
+      ? null
       : // Resume the hook store's conversation, never replay the pane's original launch.
         hookRowPaneResumeRecord({
-          rows:
-            this.getAgentProviderSessionRowsForPaneFn?.(makePaneKey(tab.parentTabId, tab.leafId)) ??
-            [],
+          rows,
           worktreeId,
           tab: this.getWorkspaceSessionForWorktree(worktreeId)?.tabsByWorktree?.[worktreeId]?.find(
             (candidate) => candidate.id === tab.parentTabId
           )
         })
+    // Why last, and only with no provider row at all: a host that lost its own state (#9827) still
+    // resumes what the opening client saved, but any row it holds (relayed, ineligible) outranks it.
+    const fromHint =
+      !stored && !fromHookRows && clientHint && !rows.some((row) => row.providerSession)
+        ? paneResumeHintRecord(
+            clientHint,
+            { paneKey: stablePaneKey, tabId: tab.parentTabId, worktreeId },
+            Date.now()
+          )
+        : null
+    const record = stored
+      ? this.isPaneOwnedResumeRecord(stored)
+        ? stored
+        : null
+      : (fromHookRows ?? fromHint)
     if (!record) {
       return undefined
     }
     const vetoed = stored ? {} : undefined
-    // Records are unspent here; exclude aliases and already-live panes to prevent duplicate transcript writers.
+    // Records are unspent here; exclude aliases to prevent duplicate transcript writers.
     const records = this.getWorkspaceSessionForWorktree(worktreeId)?.sleepingAgentSessionsByPaneKey
-    const aliases = this.findPaneSleepingAgentRecord(worktreeId, tab)?.aliases ?? []
+    const aliasSet = new Set(this.findPaneSleepingAgentRecord(worktreeId, tab)?.aliases ?? [])
     const sharedWithAnotherPane = Object.entries(records ?? {}).some(
       ([paneKey, other]) =>
         other !== record &&
-        !aliases.includes(paneKey) &&
+        !aliasSet.has(paneKey) &&
         other.agent === record.agent &&
         agentProviderSessionsEqual(record.agent, other.providerSession, record.providerSession)
     )
     // Claim before awaits so holder checks decide for this request.
     const resumeClaim = sharedWithAnotherPane
       ? null
-      : this.agentSessionResumeClaims.claim(record, makePaneKey(tab.parentTabId, tab.leafId))
+      : this.agentSessionResumeClaims.claim(record, stablePaneKey)
     if (!resumeClaim) {
       return vetoed
     }
     // Unresumable here (including a WSL host's Windows-only CLI) restores a plain shell.
-    const resume = await this.preparePaneOwnedResume(worktreeId, record, !stored).catch(() => null)
+    const resume = await this.preparePaneOwnedResume(
+      worktreeId,
+      stablePaneKey,
+      record,
+      record === fromHookRows
+    ).catch(() => null)
     if (!resume) {
       resumeClaim.settleFailure(false)
       return vetoed
@@ -225,12 +172,13 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
 
   private async preparePaneOwnedResume(
     worktreeId: string,
+    stablePaneKey: string,
     record: SleepingAgentSessionRecord,
     fromHookRows: boolean
   ): Promise<MobileTerminalResumeCommand | null> {
     if (
-      (await this.isProviderSessionLiveInAnotherPane(record, record.paneKey)) ||
-      this.hookStoreNamesAnotherSessionForPane(record, fromHookRows)
+      (await this.isProviderSessionLiveInAnotherPane(record, stablePaneKey, record.paneKey)) ||
+      this.hookStoreNamesAnotherSessionForPane(stablePaneKey, record, fromHookRows)
     ) {
       return null
     }
@@ -270,7 +218,8 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
   /** The host's hook store places this conversation in a pane other than `ownPaneKey`, not proven exited. */
   protected async isProviderSessionLiveInAnotherPane(
     session: ResumedAgentSession,
-    ownPaneKey: string | null
+    ownPaneKey: string | null,
+    legacyOwnPaneKey?: string | null
   ): Promise<boolean> {
     const otherPaneKeys = new Set(
       this.getAgentRowsForProviderSession(session.agent, session.providerSession)
@@ -278,12 +227,34 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
           (row) =>
             !row.paneSleep &&
             row.paneKey !== ownPaneKey &&
+            row.paneKey !== legacyOwnPaneKey &&
             agentProviderSessionsEqual(session.agent, row.providerSession, session.providerSession)
         )
         .map((row) => row.paneKey)
     )
+    if (otherPaneKeys.size === 0) {
+      return false
+    }
+    // Index matching PTYs in a single pass with a cached pane reader rather than scanning per holder pane.
+    const paneOfPty = this.captureTerminalPaneReader()
+    const panePtyIdsByPaneKey = new Map<string, string[]>()
+    for (const pty of this.ptysById.values()) {
+      const ptyPaneKey = paneOfPty(pty).paneKey
+      if (ptyPaneKey !== null && otherPaneKeys.has(ptyPaneKey)) {
+        let ids = panePtyIdsByPaneKey.get(ptyPaneKey)
+        if (!ids) {
+          ids = []
+          panePtyIdsByPaneKey.set(ptyPaneKey, ids)
+        }
+        ids.push(pty.ptyId)
+      }
+    }
     // Only proven exit releases holders; dropped relays or unhydrated PTYs may still write the transcript.
-    const holderPaneKeys = [...otherPaneKeys].filter((paneKey) => this.paneHoldsSession(paneKey))
+    const holderPaneKeys = [...otherPaneKeys].filter((paneKey) =>
+      paneHoldsSession(this, paneKey, panePtyIdsByPaneKey.get(paneKey) ?? [], (ptyId) =>
+        this.isPtyKnownExited(ptyId)
+      )
+    )
     if (holderPaneKeys.length === 0) {
       return false
     }
@@ -300,15 +271,21 @@ export abstract class OrcaRuntimeWithAgentSessionResumeOwnership extends OrcaRun
 
   /** The pane moved on to another conversation after the record was saved; the hook store is authoritative. */
   private hookStoreNamesAnotherSessionForPane(
+    stablePaneKey: string,
     record: SleepingAgentSessionRecord,
     fromHookRows: boolean
   ): boolean {
-    return (this.getAgentProviderSessionRowsForPaneFn?.(record.paneKey) ?? []).some(
-      (row) =>
-        row.providerSession !== undefined &&
-        // Judge a hook-read record by the rows it was read from.
-        (!fromHookRows || isPaneLocalHookRow(row, record.worktreeId)) &&
-        !agentProviderSessionsEqual(record.agent, row.providerSession, record.providerSession)
+    const rowNamesAnother = (paneKey: string): boolean =>
+      (this.getAgentProviderSessionRowsForPaneFn?.(paneKey) ?? []).some(
+        (row) =>
+          row.providerSession !== undefined &&
+          // Judge a hook-read record by the rows it was read from.
+          (!fromHookRows || isPaneLocalHookRow(row, record.worktreeId)) &&
+          !agentProviderSessionsEqual(record.agent, row.providerSession, record.providerSession)
+      )
+    return (
+      rowNamesAnother(stablePaneKey) ||
+      (record.paneKey !== stablePaneKey && rowNamesAnother(record.paneKey))
     )
   }
 

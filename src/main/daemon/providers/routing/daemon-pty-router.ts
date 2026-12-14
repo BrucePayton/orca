@@ -21,9 +21,8 @@ import type {
   DaemonPtyRouterExitEvent
 } from '../../protocol/daemon-pty-router-events'
 import { DaemonSessionOwnerResolver } from './daemon-session-owner-resolution'
-import type { DaemonIdleRetirementResult } from '../adapter/daemon-pty-runtime-state'
 import { DaemonRouterRetirement } from './daemon-router-retirement'
-import { routeSpawnOrHold } from './daemon-router-newer-daemon-hold'
+import { attachOrHold, routeSpawnOrHold } from './daemon-router-newer-daemon-hold'
 import { findLegacySessionOwner } from './daemon-router-legacy-owner'
 import { retireExitedLegacyAdapter, type ExitedLegacyVerdict } from './daemon-router-exited-legacy'
 import { DaemonDrainedLegacyRetirement } from './daemon-router-drained-legacy'
@@ -98,7 +97,7 @@ export class DaemonPtyRouter implements IPtyProvider {
     try {
       if (opts.attachOnly && opts.sessionId) {
         this.drainedLegacy.dropAlreadyRetired()
-        return await this.ownerResolver.spawnAttachOnly({ ...opts, sessionId: opts.sessionId })
+        return await attachOrHold(opts, opts.sessionId, this.ownerResolver, this.current)
       }
       const adapter =
         (opts.sessionId ? this.sessionAdapters.get(opts.sessionId) : undefined) ??
@@ -116,9 +115,8 @@ export class DaemonPtyRouter implements IPtyProvider {
     }
   }
 
-  requestIdleRetirement(): Promise<DaemonIdleRetirementResult> {
-    return this.retirement.requestIdleRetirement()
-  }
+  requestIdleRetirement: DaemonRouterRetirement['requestIdleRetirement'] = (...args) =>
+    this.retirement.requestIdleRetirement(...args)
 
   releaseIdleRetirementFence(): void {
     this.retirement.releaseFence()
@@ -142,9 +140,8 @@ export class DaemonPtyRouter implements IPtyProvider {
     )
   }
 
-  supportsFencedTermination(id: string): boolean {
-    return this.ownerResolver.getVerifiedRoute(id)?.supportsFencedTermination?.(id) === true
-  }
+  supportsFencedTermination = (id: string, requireIdle?: true): boolean =>
+    this.ownerResolver.getVerifiedRoute(id)?.supportsFencedTermination?.(id, requireIdle) === true
 
   handoverIdleCodex = (request: CodexSessionHandoverRequest) =>
     handoverResolvedCodexSession(request, () =>
@@ -265,6 +262,10 @@ export class DaemonPtyRouter implements IPtyProvider {
     const processes = await this.ownerResolver.listProcesses(opts)
     this.legacyExitProof.record(this.legacy)
     return processes
+  }
+
+  hasProvenWslPty(id: string, expectedIncarnationId?: string): boolean {
+    return this.ownerResolver.hasProvenWslPty(id, expectedIncarnationId)
   }
 
   private retireExitedLegacy(adapter: DaemonPtyAdapter, error: unknown): ExitedLegacyVerdict {

@@ -1,24 +1,22 @@
 import { createTerminalHostCodexHandover } from './terminal-host-codex-handover'
 import type { DaemonLaunchNoteChange } from '../protocol/daemon-launch-note-protocol'
+import type { TerminalHostHandoverAccess } from './terminal-host-handover'
 import { terminalSessionExitCode } from './terminal-host-returned-process'
 import { runTerminalCreation, type PendingTerminalCreation } from './terminal-creation-work'
-import { beginTerminalHostFencedTermination } from './terminal-host-fenced-termination'
-import type { PtyFencedTerminationRequest } from '../../../shared/terminal/pty/lifecycle/pty-fenced-termination'
 import type { Session } from '../sessions/session'
-import type { PtyProcessInspectionOptions } from '../../providers/pty/process-inspection'
 import type { SessionInfo } from '../protocol/daemon-session-info'
 import type { TakePendingOutputResult } from '../protocol/daemon-rpc-contract'
 import type { TerminalSnapshot, TerminalSnapshotReadOptions } from '../protocol/terminal-snapshot'
 import type { CreateOrAttachResult } from './terminal-host-create-contract'
 import type { TerminalHostOptions } from './terminal-host-options'
 import { recordTerminalHostSessionExit } from './terminal-host-session-exit'
-import { disposeTerminalHostSessions, killLiveSessionGroupsSync } from './terminal-host-disposal'
 import {
-  getAliveTerminalHostSession,
-  assertTerminalHostCreateAllowed
-} from './terminal-host-session-access'
+  createRetryableTerminalHostDisposal,
+  killLiveSessionGroupsSync
+} from './terminal-host-disposal'
+import { getAliveTerminalHostSession } from './terminal-host-session-access'
 import { writeSessionInput } from '../sessions/session-input-path'
-import { TerminalSessionTeardown } from './terminal-session-teardown'
+import { TerminalSessionTeardown, type TerminalKillOptions } from './terminal-session-teardown'
 import { ClaimedAgentPtyOwnerRegistry } from '../../../shared/agent-session/lifecycle/leases/claimed-agent-pty-owner'
 import {
   createOrAttachClaimedAgentSession,
@@ -34,7 +32,10 @@ import {
 } from './terminal-host-session-listing'
 import { createOrAttachTerminalSession } from './terminal-host-session-create'
 import { randomUUID } from 'node:crypto'
-import type { TerminalHostProcessInspection } from './terminal-host-process-inspection'
+import type {
+  TerminalHostProcessInspection,
+  TerminalHostProcessInspectionOptions
+} from './terminal-host-process-inspection'
 import { inspectTerminalHostSession } from './terminal-host-session-inspection'
 import { createForegroundExitWatches } from './foreground-agent-identity-check'
 
@@ -69,8 +70,21 @@ export class TerminalHost {
   private reportReadinessEvent: TerminalHostOptions['reportReadinessEvent']
   private onFinalCheckpoint: TerminalHostOptions['onFinalCheckpoint']
   private creationFenced = false
-  private disposePromise: Promise<void> | null = null
+  private readonly disposeSessions = createRetryableTerminalHostDisposal(() => ({
+    pendingCreations: this.pendingCreations,
+    sessionTeardown: this.sessionTeardown,
+    sessions: this.sessions,
+    onFinalCheckpoint: this.onFinalCheckpoint,
+    killedTombstones: this.killedTombstones
+  }))
   private readonly agentSessionOwners = new ClaimedAgentPtyOwnerRegistry()
+  /** What a fenced end checks before it inspects processes or signals the terminal. */
+  readonly fencedTerminationState = {
+    sessions: this.sessions,
+    pendingCreations: this.pendingCreations,
+    owners: this.agentSessionOwners,
+    kill: (id: string, options: TerminalKillOptions) => this.kill(id, options)
+  }
   private readonly agentSessionGenerations = new TerminalHostAgentSessionGenerations()
   private readonly authorityGeneration = randomUUID()
   private observationEpoch = 0
@@ -183,19 +197,8 @@ export class TerminalHost {
     resumeSessionProducer(this.sessions, sessionId, source)
   }
 
-  kill(sessionId: string, opts: { immediate?: boolean } = {}): Promise<void> {
-    return this.sessionTeardown.kill(sessionId, opts.immediate === true, () =>
-      this.killedTombstones.record(sessionId)
-    )
-  }
-
-  beginFencedTermination(request: PtyFencedTerminationRequest) {
-    return beginTerminalHostFencedTermination(request, {
-      sessions: this.sessions,
-      pendingCreations: this.pendingCreations,
-      owners: this.agentSessionOwners,
-      kill: (id, options) => this.kill(id, options)
-    })
+  kill(sessionId: string, opts: TerminalKillOptions = {}): Promise<void> {
+    return this.sessionTeardown.kill(sessionId, opts, this.killedTombstones)
   }
 
   // Reap the emulator so dead sessions do not retain scrollback for the daemon’s lifetime.
@@ -242,15 +245,12 @@ export class TerminalHost {
   // A vanished pane has no agent icon to display.
   getForegroundProcess(sessionId: string): string | null {
     const session = this.sessions.get(sessionId)
-    if (!session || !session.isAlive) {
-      return null
-    }
-    return session.getForegroundProcess()
+    return session?.isAlive ? session.getForegroundProcess() : null
   }
 
   inspectProcess(
     sessionId: string,
-    options?: PtyProcessInspectionOptions
+    options?: TerminalHostProcessInspectionOptions
   ): Promise<TerminalHostProcessInspection> {
     return inspectTerminalHostSession(
       this.sessions,
@@ -259,7 +259,8 @@ export class TerminalHost {
       options,
       this.authorityGeneration,
       () => ++this.observationEpoch,
-      this.foregroundExitWatches
+      this.foregroundExitWatches,
+      this.agentSessionOwners
     )
   }
 
@@ -315,10 +316,8 @@ export class TerminalHost {
   }
 
   isKilled = (sessionId: string): boolean => this.killedTombstones.has(sessionId)
-
-  listSessions = (): SessionInfo[] =>
-    listLiveTerminalHostSessions(this.sessions, this.agentSessionOwners)
-
+  listSessions = (sessionIds?: readonly string[]): SessionInfo[] =>
+    listLiveTerminalHostSessions(this.sessions, this.agentSessionOwners, sessionIds)
   hasLiveSessions = (): boolean => hasLiveTerminalHostSessions(this.sessions)
 
   /** Last resort when shutdown overruns its deadline: an async group sweep may not have signalled yet. */
@@ -326,26 +325,25 @@ export class TerminalHost {
     killLiveSessionGroupsSync(this.sessions.values())
   }
 
+  getHandoverAccess(): TerminalHostHandoverAccess {
+    return {
+      sessions: this.sessions,
+      pendingCreations: this.pendingCreations,
+      getKilledTombstoneIds: () => this.killedTombstones.list(),
+      addKilledTombstone: (id) => this.killedTombstones.record(id),
+      isAutomaticSession: (id) => this.spawnOptions.spawnGate?.isLiveAutomatic(id) === true,
+      onAdoptedSessionsAdded: (adopted) => this.spawnOptions.spawnGate?.adoptLiveSessions(adopted),
+      onAdoptedSessionExit: (id) => {
+        this.spawnOptions.spawnGate?.onSessionExit(id)
+        this.handleSessionExit(id, undefined)
+      },
+      reportReadinessEvent: this.reportReadinessEvent
+    }
+  }
+
   dispose(): Promise<void> {
     this.creationFenced = true
     this.foregroundExitWatches.dispose()
-    if (this.disposePromise) {
-      return this.disposePromise
-    }
-    const disposePromise = disposeTerminalHostSessions({
-      pendingCreations: this.pendingCreations,
-      sessionTeardown: this.sessionTeardown,
-      sessions: this.sessions,
-      onFinalCheckpoint: this.onFinalCheckpoint,
-      killedTombstones: this.killedTombstones
-    })
-    this.disposePromise = disposePromise
-    void disposePromise.catch(() => {
-      // Keep failed native owners retryable on the next shutdown request.
-      if (this.disposePromise === disposePromise) {
-        this.disposePromise = null
-      }
-    })
-    return disposePromise
+    return this.disposeSessions()
   }
 }
