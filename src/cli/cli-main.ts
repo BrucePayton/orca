@@ -63,6 +63,11 @@ export async function runCliMain(
     process.stdout.write(`${version}\n`)
     return
   }
+  if (argv[0] === 'aifc') {
+    const { runAifcCli } = await import('./aifc/index.js')
+    await runAifcCli(argv.slice(1), cwd)
+    return
+  }
   if (argv[0] === 'agent-teams-tmux') {
     configureExecutable?.(['agent-teams-tmux'])
     await runAgentTeamsTmuxShim(argv.slice(1))
