@@ -3,6 +3,7 @@ import {
   notifyAiVaultSessionPreparationFailure,
   resolveAiVaultSessionLaunchTargetOrNotify
 } from './ai-vault-session-launch-feedback'
+import { copyClipboardText } from '@/lib/clipboard/copy-clipboard-text'
 import { useCallback, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
@@ -94,18 +95,25 @@ export function useAiVaultSessionLaunchActions({
       if (session.structuredSession) {
         return
       }
+      let command: string
       try {
         const preparedSession = await prepareAiVaultSessionForResume(session)
-        await window.api.ui.writeClipboardText(buildResumeCommand(preparedSession, worktreeId))
-        toast.success(
-          translate(
-            'auto.components.right.sidebar.AiVaultPanel.resumeCommandCopied',
-            'Resume command copied'
-          )
-        )
+        command = buildResumeCommand(preparedSession, worktreeId)
       } catch (error) {
         notifyAiVaultSessionPreparationFailure(error, session.agent)
+        return
       }
+      await copyClipboardText({
+        text: command,
+        successMessage: translate(
+          'auto.components.right.sidebar.AiVaultPanel.resumeCommandCopied',
+          'Resume command copied'
+        ),
+        failureMessage: translate(
+          'auto.components.settings.AgentSkillSetupPanel.failedToCopyCommand',
+          'Failed to copy command.'
+        )
+      })
     },
     [buildResumeCommand]
   )
@@ -224,12 +232,7 @@ export function useAiVaultSessionLaunchActions({
       }
       const worktreeId = targetWorktreeId ?? activeWorktreeId ?? activeWorktree?.id ?? null
       if (!worktreeId) {
-        toast.error(
-          translate(
-            'auto.components.right.sidebar.AiVaultPanel.openWorkspaceBeforeResuming',
-            'Open a workspace before resuming a session.'
-          )
-        )
+        notifyOpenWorkspaceBeforeResuming()
         return
       }
       void resumeAiVaultSessionInNewChat(
@@ -260,12 +263,7 @@ export function useAiVaultSessionLaunchActions({
         targetId.worktreeId
       )
       if (!targetWorkspacePath) {
-        toast.error(
-          translate(
-            'auto.components.right.sidebar.AiVaultPanel.openWorkspaceBeforeResuming',
-            'Open a workspace before resuming a session.'
-          )
-        )
+        notifyOpenWorkspaceBeforeResuming()
         return
       }
       const target = { session, targetWorktreeId: targetId.worktreeId, targetWorkspacePath }
@@ -280,12 +278,10 @@ export function useAiVaultSessionLaunchActions({
         if (continuationAttempt.current !== attempt) {
           return
         }
-        if (request) {
-          setContinuation({ request })
-          return
+        setContinuation(request ? { request } : null)
+        if (!request) {
+          notifyAiVaultSessionNoContinuationContext()
         }
-        setContinuation(null)
-        notifyAiVaultSessionNoContinuationContext()
       })
     },
     [activeWorktree?.id, activeWorktreeId, targetState]
@@ -309,4 +305,13 @@ export function useAiVaultSessionLaunchActions({
     continuationRequest: continuation?.request ?? null,
     handleContinuationDialogOpenChange
   }
+}
+
+function notifyOpenWorkspaceBeforeResuming(): void {
+  toast.error(
+    translate(
+      'auto.components.right.sidebar.AiVaultPanel.openWorkspaceBeforeResuming',
+      'Open a workspace before resuming a session.'
+    )
+  )
 }

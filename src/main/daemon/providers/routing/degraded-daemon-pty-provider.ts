@@ -43,12 +43,13 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
   constructor(opts: {
     current: DaemonPtyAdapter
     legacy: DaemonPtyAdapter[]
+    onLegacyRetainedForChats?: (adapter: DaemonPtyAdapter) => void
     fallback: IPtyProvider
     probeCurrentDaemonSpawn?: () => Promise<boolean>
     historyPath?: string
   }) {
     this.current = opts.current
-    this.legacy = opts.legacy
+    this.legacy = opts.legacy.slice()
     this.fallback = opts.fallback
     this.freshSpawns = new DegradedDaemonFreshSpawnRouter(opts, this.sessionProviders)
     this.ownerRecovery = new DegradedDaemonOwnerRecovery(
@@ -58,17 +59,19 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
       (spawnOpts) => this.freshSpawns.spawn(spawnOpts)
     )
 
-    for (const provider of this.allProviders()) {
-      this.unsubscribers.push(
-        provider.onData((payload) => this.listeners.emitData(payload)),
-        provider.onExit((payload) => {
+    this.unsubscribers.push(
+      this.ownerRecovery.subscribe(
+        this.allProviders(),
+        this.legacy,
+        opts.onLegacyRetainedForChats,
+        (payload) => this.listeners.emitData(payload),
+        (payload) => {
           this.freshSpawns.clearFallbackColdRestore(payload.id)
           this.ownerRecovery.forgetRoute(payload.id)
           this.listeners.emitExit(payload)
-        })
+        }
       )
-    }
-    this.unsubscribers.push(...this.ownerRecovery.subscribeIdentityChanges())
+    )
   }
 
   async discoverDaemonSessions(): Promise<void> {
@@ -134,8 +137,8 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     return await this.providerFor(id).writeWithSettlement(id, data)
   }
 
-  resize(id: string, cols: number, rows: number): void {
-    this.providerFor(id).resize(id, cols, rows)
+  resize: IPtyProvider['resize'] = (id, cols, rows, cell) => {
+    this.providerFor(id).resize(id, cols, rows, cell)
   }
 
   pauseProducer(id: string): void {
@@ -322,8 +325,8 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     combineUnsubscribes(this.unsubscribers.splice(0))()
   }
 
-  async shutdownFallbackSessions(): Promise<number> {
-    return shutdownDegradedFallbackSessions(this.sessionProviders, this.fallback)
+  async shutdownFallbackSessions(isCanceled: () => boolean = () => false): Promise<number> {
+    return shutdownDegradedFallbackSessions(this.sessionProviders, this.fallback, isCanceled)
   }
 
   getSessionIdsRoutedTo(route: 'current-daemon' | 'fallback'): string[] {
@@ -358,13 +361,10 @@ export class DegradedDaemonPtyProvider implements IPtyProvider {
     return routed ?? this.findProviderForExistingSession(sessionId) ?? this.fallback
   }
 
-  private findProviderForExistingSession(sessionId: string): IPtyProvider | null {
-    return adoptOwningProvider(this.sessionProviders, this.allProviders(), sessionId)
-  }
+  private findProviderForExistingSession = (sessionId: string): IPtyProvider | null =>
+    adoptOwningProvider(this.sessionProviders, this.allProviders(), sessionId)
 
-  private allProviders(): IPtyProvider[] {
-    return [this.fallback, ...this.allDaemonAdapters()]
-  }
+  private allProviders = (): IPtyProvider[] => [this.fallback, ...this.allDaemonAdapters()]
 
   private allDaemonAdapters = (): DaemonPtyAdapter[] => [this.current, ...this.legacy]
 }

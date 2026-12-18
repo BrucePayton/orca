@@ -1,4 +1,5 @@
 import { createTerminalHostCodexHandover } from './terminal-host-codex-handover'
+import type { PtyCellSize } from '../../../shared/terminal/pty/pty-cell-size'
 import type { DaemonLaunchNoteChange } from '../protocol/daemon-launch-note-protocol'
 import type { TerminalHostHandoverAccess } from './terminal-host-handover'
 import { terminalSessionExitCode } from './terminal-host-returned-process'
@@ -185,8 +186,8 @@ export class TerminalHost {
     return access.getAliveTerminalHostSession(this.sessions, sessionId).closeStartupQueryAuthority()
   }
 
-  resize(sessionId: string, cols: number, rows: number): void {
-    access.getAliveTerminalHostSession(this.sessions, sessionId).resize(cols, rows)
+  resize(sessionId: string, cols: number, rows: number, cell?: PtyCellSize): void {
+    access.getAliveTerminalHostSession(this.sessions, sessionId).resize(cols, rows, cell)
   }
 
   pauseProducer(sessionId: string, source?: 'stream', onStreamStall?: StreamStallHandler) {
@@ -288,9 +289,8 @@ export class TerminalHost {
     access.getAliveTerminalHostSession(this.sessions, sessionId).clearScrollback()
   }
 
-  resetInputModes(sessionId: string): void {
+  resetInputModes = (sessionId: string): void =>
     access.getAliveTerminalHostSession(this.sessions, sessionId).resetInputModes()
-  }
 
   // Checkpoint reads tolerate sessions that have just exited.
   getSnapshot(sessionId: string, opts: { scrollbackRows?: number } = {}): TerminalSnapshot | null {
@@ -301,15 +301,10 @@ export class TerminalHost {
     return getSettledTerminalHostSnapshot(this.sessions.get(sessionId), opts)
   }
 
-  // Seed scan-authority handoff with the incomplete escape at the current stream position.
-  getPartialEscapeTailAnsi(sessionId: string): string {
-    return getTerminalHostPartialEscapeTail(this.sessions.get(sessionId))
-  }
-
-  // Let the renderer detect dropped or coerced resizes from the applied dimensions.
-  getAppliedSize(sessionId: string): { cols: number; rows: number } | null {
-    return getTerminalHostAppliedSize(this.sessions.get(sessionId))
-  }
+  // Report applied dimensions so the renderer can detect dropped or coerced resizes.
+  getAppliedSize = (sessionId: string) => getTerminalHostAppliedSize(this.sessions.get(sessionId))
+  getPartialEscapeTailAnsi = (sessionId: string) =>
+    getTerminalHostPartialEscapeTail(this.sessions.get(sessionId))
 
   takePendingOutput(
     sessionId: string,
@@ -325,9 +320,7 @@ export class TerminalHost {
   hasLiveSessions = (): boolean => hasLiveTerminalHostSessions(this.sessions)
 
   /** Last resort when shutdown overruns its deadline: an async group sweep may not have signalled yet. */
-  killLiveSessionGroupsSync(): void {
-    killLiveSessionGroupsSync(this.sessions.values())
-  }
+  killLiveSessionGroupsSync = (): void => killLiveSessionGroupsSync(this.sessions.values())
 
   getHandoverAccess(): TerminalHostHandoverAccess {
     return {

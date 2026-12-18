@@ -40,7 +40,11 @@ export class DaemonPtyRouter implements IPtyProvider {
   readonly retirement = new DaemonRouterRetirement(() => this.allAdapters())
   private readonly drainedLegacy: DaemonDrainedLegacyRetirement
 
-  constructor(opts: { current: DaemonPtyAdapter; legacy: DaemonPtyAdapter[] }) {
+  constructor(opts: {
+    current: DaemonPtyAdapter
+    legacy: DaemonPtyAdapter[]
+    onLegacyRetainedForChats?: (adapter: DaemonPtyAdapter) => void
+  }) {
     this.current = opts.current
     // Drop generations that finished retiring during an async restart handoff before mounting them.
     this.legacy = opts.legacy.filter((adapter) => adapter.hasRetiredForIdle?.() !== true)
@@ -75,7 +79,8 @@ export class DaemonPtyRouter implements IPtyProvider {
       this.sessionAdapters,
       this.retirement,
       this.subscriptions,
-      this.ownerResolver
+      this.ownerResolver,
+      opts.onLegacyRetainedForChats
     )
     this.legacyExitProof.record(this.legacy)
   }
@@ -181,8 +186,8 @@ export class DaemonPtyRouter implements IPtyProvider {
   write = (id: string, data: string): boolean => this.adapterFor(id).write(id, data)
   writeWithSettlement = (id: string, data: string): Promise<WriteSettlement> =>
     this.adapterFor(id).writeWithSettlement(id, data)
-  resize = (id: string, cols: number, rows: number): void =>
-    this.adapterFor(id).resize(id, cols, rows)
+  resize: IPtyProvider['resize'] = (id, cols, rows, cell) =>
+    this.adapterFor(id).resize(id, cols, rows, cell)
   pauseProducer = (id: string): void => this.adapterFor(id).pauseProducer(id)
   resumeProducer = (id: string): void => this.adapterFor(id).resumeProducer(id)
   setPtyBackgrounded = (id: string, background: boolean): void =>
@@ -270,20 +275,18 @@ export class DaemonPtyRouter implements IPtyProvider {
 
   private retireExitedLegacy(adapter: DaemonPtyAdapter, error: unknown): ExitedLegacyVerdict {
     const { current, legacy, legacyExitProof: exitProof, subscriptions } = this
-    return retireExitedLegacyAdapter({ adapter, error, current, legacy, exitProof, subscriptions })
+    const args = { adapter, error, current, legacy, exitProof, subscriptions }
+    const verdict = retireExitedLegacyAdapter(args)
+    if (verdict === 'retired') {
+      this.drainedLegacy.forget(adapter)
+    }
+    return verdict
   }
 
-  async getDefaultShell(): Promise<string> {
-    return this.current.getDefaultShell()
-  }
-
-  async getProfiles(): Promise<{ name: string; path: string }[]> {
-    return this.current.getProfiles()
-  }
-
-  onData(callback: (payload: DaemonPtyRouterDataEvent) => void): () => void {
-    return this.subscriptions.onData(callback)
-  }
+  getDefaultShell = (): Promise<string> => this.current.getDefaultShell()
+  getProfiles = (): Promise<{ name: string; path: string }[]> => this.current.getProfiles()
+  onData = (cb: (payload: DaemonPtyRouterDataEvent) => void): (() => void) =>
+    this.subscriptions.onData(cb)
 
   onBackgroundStreamEvent(callback: (payload: PtyBackgroundStreamEvent) => void): () => void {
     return this.subscriptions.onBackgroundStreamEvent(callback)
@@ -301,13 +304,9 @@ export class DaemonPtyRouter implements IPtyProvider {
     return this.subscriptions.onExit(callback)
   }
 
-  ackColdRestore(sessionId: string): void {
-    this.adapterFor(sessionId).ackColdRestore(sessionId)
-  }
+  ackColdRestore = (sessionId: string): void => this.adapterFor(sessionId).ackColdRestore(sessionId)
 
-  clearTombstone(sessionId: string): void {
-    this.adapterFor(sessionId).clearTombstone(sessionId)
-  }
+  clearTombstone = (sessionId: string): void => this.adapterFor(sessionId).clearTombstone(sessionId)
 
   async reconcileOnStartup(
     validWorktreeIds: Set<string>
@@ -322,8 +321,7 @@ export class DaemonPtyRouter implements IPtyProvider {
   }
 
   dispose(): void {
-    this.drainedLegacy.dispose()
-    this.subscriptions.dispose()
+    this.disposeRouterOnly()
     for (const adapter of this.allAdapters()) {
       adapter.dispose()
     }
@@ -336,8 +334,7 @@ export class DaemonPtyRouter implements IPtyProvider {
   }
 
   async disconnectOnly(): Promise<void> {
-    this.drainedLegacy.dispose()
-    this.subscriptions.dispose()
+    this.disposeRouterOnly()
     await Promise.all([...this.allAdapters()].map((adapter) => adapter.disconnectOnly()))
   }
 
@@ -348,9 +345,8 @@ export class DaemonPtyRouter implements IPtyProvider {
 
   getAllAdapters = (): readonly DaemonPtyAdapter[] => this.allAdapters()
 
-  private adapterFor(sessionId: string): DaemonPtyAdapter {
-    return this.sessionAdapters.get(sessionId) ?? this.current
-  }
+  private adapterFor = (sessionId: string): DaemonPtyAdapter =>
+    this.sessionAdapters.get(sessionId) ?? this.current
 
   private allAdapters = (): DaemonPtyAdapter[] => [this.current, ...this.legacy]
 }

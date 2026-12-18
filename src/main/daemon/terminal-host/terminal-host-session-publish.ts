@@ -67,6 +67,7 @@ export async function spawnAndPublishSession(
       sessionId: opts.sessionId,
       cols: size.cols,
       rows: size.rows,
+      cell: opts.cell,
       cwd: opts.cwd,
       env: opts.env,
       envToDelete: opts.envToDelete,
@@ -245,6 +246,7 @@ export async function spawnAndPublishSession(
 
   return {
     isNew: true,
+    appliedCell: subprocess.rustPtyMeta?.getCellSize?.(),
     snapshot: null,
     pid: subprocess.pid,
     shellState: session.shellState,

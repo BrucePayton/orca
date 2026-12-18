@@ -22,6 +22,8 @@ import { localProvider } from '../provider/registry'
 import type { AdoptStablePaneResult, PtySpawnIpcArgs, PtySpawnIpcDeps } from './spawn-types'
 import type { PaneAgentLaunch } from '../../../agent-launch/pane-agent-launch-lifecycle'
 import type { TerminalCreateOptions } from '../../../runtime/terminal/launch/terminal-create-options'
+import type { SessionOptionValue } from '../../../../shared/native-chat/input/native-chat-session-options'
+import { readLaunchSessionOptions } from '../../../../shared/agent-launch/startup/launch-session-options'
 
 export type PtyIpcSpawnState = {
   codexSessionIdentity?: PtySpawnOptions['codexSessionIdentity']
@@ -57,6 +59,7 @@ export type PtyIpcSpawnState = {
   preAdoptedStablePane: AdoptStablePaneResult | null
   paneAgentLaunch: PaneAgentLaunch | null
   startupFollowup?: TerminalCreateOptions['startupFollowup']
+  launchSessionOptions?: Readonly<Record<string, SessionOptionValue>>
   isClaudeLaunch: boolean
   claudeAuth: ClaudeRuntimeAuthPreparation | null
   terminalRuntimeOptions: {
@@ -106,10 +109,12 @@ export type PtyIpcSpawnState = {
   combinedEnvToDelete: string[] | undefined
   skipCodexHomeEnv: boolean
   stripInheritedOrcaCodexHome: boolean
+  validateCodexResumeDispatch?: () => void
   codexResumeHomeSelected: boolean
   provisionalPtySize: PtySpawnSizeSeed | undefined
   initiallyHidden: boolean
   preSpawnHiddenMarkId: string | null
+  deferredStartupPromise?: Promise<void>
 }
 
 export function createPtyIpcSpawnState(
@@ -145,6 +150,10 @@ export function createPtyIpcSpawnState(
     provider: localProvider,
     preAdoptedStablePane: null,
     paneAgentLaunch: null,
+    // A main-planned launch sets its own; a renderer-built command names the options it applied.
+    ...(args.agentLaunch === undefined && args.command
+      ? { launchSessionOptions: readLaunchSessionOptions(args.launchSessionOptions) }
+      : {}),
     isClaudeLaunch: false,
     claudeAuth: null,
     terminalRuntimeOptions: {},
