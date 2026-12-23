@@ -13,9 +13,12 @@ import type { ComposerCreateHandoff } from '@/lib/workspace/creation/composer-cr
 import { translate } from '@/i18n/i18n'
 import { loadChunkWithRetry } from '@/app-shell/startup/lazy-with-retry'
 import * as memberDraftStore from '@/components/new-workspace/branch-selection/composer-member-base-branches-draft'
-import { buildQuickCreationRequest, type QuickSubmitOptions } from './quick-creation-request'
+import {
+  buildQuickCreationRequest,
+  quickLaunchRoutes,
+  type QuickSubmitOptions
+} from './quick-creation-request'
 import type { PendingSmartGitHubSubmitResolution } from '../linked-work-items/source-selection-decisions'
-import { resolveAgentSessionLaunchRoute } from '@/lib/agent-session/launch/routing/agent-session-launch-plan'
 
 // Startup planning loads on Create; a failed load reports like any create error.
 const loadQuickStartupPlan = () =>
@@ -150,23 +153,19 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
       }
 
       const promptDelivery = quickDraftPrompt ? 'draft' : 'auto-submit'
-      // Why: the verdict is persisted on the request as data and re-entered once the worktree exists.
-      const agentLaunchRoute = !agent
-        ? 'terminal-tui'
-        : (options?.launchChoice?.route ??
-          resolveAgentSessionLaunchRoute(useAppStore.getState(), {
-            agent,
-            workspace: {
-              kind: selectedRepoIsGit ? 'git-worktree' : 'folder',
-              repoId,
-              executionHostId: ephemeralVmRecipe
-                ? 'runtime:pending-ephemeral-vm'
-                : (workspaceRunContext?.hostId ?? selectedRepoExecutionHostId ?? undefined)
-            },
-            prompt: quickDraftPrompt ?? quickPrompt,
-            promptDelivery
-          }))
-      const structuredLaunch = agentLaunchRoute === 'structured-native-chat'
+      const launch = quickLaunchRoutes(useAppStore.getState(), {
+        agent,
+        choice: options?.launchChoice,
+        workspace: {
+          kind: selectedRepoIsGit ? 'git-worktree' : 'folder',
+          repoId,
+          executionHostId: ephemeralVmRecipe
+            ? 'runtime:pending-ephemeral-vm'
+            : (workspaceRunContext?.hostId ?? selectedRepoExecutionHostId ?? undefined)
+        },
+        prompt: quickDraftPrompt ?? quickPrompt,
+        promptDelivery
+      })
 
       const { prepareQuickComposerStartup } = await loadQuickStartupPlan()
       const quickStartup = await prepareQuickComposerStartup({
@@ -180,7 +179,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         shell: selectedRepoStartupShell,
         isRemote: selectedRepoIsRemote,
         telemetrySource,
-        route: agentLaunchRoute,
+        route: launch.agentLaunchRoute,
         launchInputs: options?.launchInputs,
         legacyLaunchInputs: options?.legacyLaunchInputs,
         ephemeralVm: Boolean(ephemeralVmRecipe)
@@ -218,7 +217,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         linkedPR: submitLinkedPR,
         pushTarget: submitPushTarget,
         agent,
-        agentLaunchRoute,
+        ...launch,
         launchInputs: options?.launchInputs,
         legacyLaunchInputs: options?.legacyLaunchInputs,
         creationStartup: quickStartup.creationStartup,
@@ -245,7 +244,7 @@ export function useQuickCreationExecution(input: QuickCreationExecutionInput) {
         linkedGitLabMR,
         linkedGitLabIssue,
         includeGitLabLinks: smartGitHubResolution.kind === 'none',
-        startup: structuredLaunch ? undefined : quickStartup.backendStartup,
+        startup: quickStartup.backendStartup,
         hookPreparation: ephemeralVmRecipe
           ? {
               ...hookPreparation,

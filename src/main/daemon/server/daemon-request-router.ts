@@ -9,7 +9,7 @@ import type { ConnectedDaemonClient, DaemonClientConnections } from './daemon-cl
 import type { DaemonFileLog } from '../observability/daemon-file-log'
 import type { DaemonPtySpawnPreparations } from './daemon-pty-spawn-preparations'
 import type { DaemonServerLifecycle } from './daemon-server-lifecycle'
-import type { DaemonSessionAttachments } from './daemon-session-attachments'
+import * as att from './daemon-session-attachments'
 import type { DaemonSessionBackgroundRouting } from './daemon-session-background-routing'
 import { recordDaemonStreamBacklogEvent } from '../transport/stream/daemon-stream-backlog-probe'
 import type { DaemonStreamDataBatcher } from '../transport/stream/daemon-stream-data-batcher'
@@ -29,7 +29,7 @@ export type DaemonRequestRouterOptions = {
   lifecycle: DaemonServerLifecycle
   admission: DaemonTerminalAdmission
   preparations: DaemonPtySpawnPreparations
-  attachments: DaemonSessionAttachments
+  attachments: att.DaemonSessionAttachments
   historySeedTransfers: TerminalHistorySeedTransferRegistry
   sessionBackgroundRouting: DaemonSessionBackgroundRouting
   streamDataBatcher: DaemonStreamDataBatcher
@@ -111,7 +111,12 @@ export class DaemonRequestRouter {
         setPtyOwnerHostColors(request.payload.colors)
         return {}
       case 'write':
-        return this.write(client, request.payload.sessionId, request.payload.data)
+        return this.write(
+          client,
+          request.payload.sessionId,
+          request.payload.data,
+          request.payload.claimFocus
+        )
       case 'resize':
         return this.resize(
           client,
@@ -135,8 +140,8 @@ export class DaemonRequestRouter {
         return this.options.host.handoverIdleCodex(
           request.payload,
           () =>
-            this.options.connections.get(clientId) === client &&
-            client?.authenticatedPairEstablished === true
+            !!client?.authenticatedPairEstablished &&
+            this.options.connections.get(clientId) === client
         )
       case 'kill':
         if (
@@ -192,6 +197,9 @@ export class DaemonRequestRouter {
       case 'reportFocusLost':
       case 'requestRepaint':
         this.options.host[request.type](request.payload.sessionId)
+        if (request.type === 'reportFocusLost') {
+          att.notifyOtherOwnerFocusInvalidated(this.options, clientId, request.payload.sessionId)
+        }
         return {}
       case 'listSessions': {
         const ids = request.payload?.sessionIds
@@ -227,16 +235,24 @@ export class DaemonRequestRouter {
     throw new Error(`Unknown request type: ${(request as { type: string }).type}`)
   }
 
-  private write(
+  private async write(
     client: ConnectedDaemonClient | undefined,
     sessionId: string,
-    data: string
-  ): Record<string, never> {
+    data: string,
+    claimFocus?: boolean
+  ): Promise<Record<string, never>> {
     try {
-      this.options.attachments.recordInput(sessionId)
-      this.options.host.write(sessionId, data)
+      if (data) {
+        this.options.attachments.recordInput(sessionId)
+      }
+      await this.options.host.write(sessionId, data, claimFocus)
+      if (data.includes('\x1b[O')) {
+        att.notifyOtherOwnerFocusInvalidated(this.options, client?.clientId, sessionId)
+      }
     } catch (error) {
-      this.options.attachments.clearInput(sessionId)
+      if (data) {
+        this.options.attachments.clearInput(sessionId)
+      }
       if (error instanceof SessionNotFoundError) {
         this.sendSessionLostEvent(client, sessionId)
       }
@@ -282,15 +298,14 @@ export class DaemonRequestRouter {
 
   /** The client wrote to a session this host no longer has: nobody asked it to stop. */
   private sendSessionLostEvent(client: ConnectedDaemonClient | undefined, sessionId: string): void {
-    if (!client?.streamSocket) {
-      return
+    if (client?.streamSocket) {
+      this.options.streamDataBatcher.enqueueControlEvent(client.clientId, sessionId, {
+        type: 'event',
+        event: 'exit',
+        sessionId,
+        payload: { code: -1, cause: HOST_LOST_EXIT_CAUSE }
+      })
+      this.options.streamDataBatcher.flush(client.clientId)
     }
-    this.options.streamDataBatcher.enqueueControlEvent(client.clientId, sessionId, {
-      type: 'event',
-      event: 'exit',
-      sessionId,
-      payload: { code: -1, cause: HOST_LOST_EXIT_CAUSE }
-    })
-    this.options.streamDataBatcher.flush(client.clientId)
   }
 }

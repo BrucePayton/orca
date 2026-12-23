@@ -53,3 +53,14 @@ export function applyAgentWorktreePolicyToPrompts<
       : {})
   }
 }
+
+export function applyAgentWorktreePolicyToPrompt(
+  prompt: string | undefined,
+  workspaceKind: 'git-worktree' | 'folder' | 'floating',
+  workspace?: { baseRef?: string } | null
+): string {
+  const taskPrompt = prompt?.trim() ?? ''
+  return taskPrompt && workspaceKind !== 'floating'
+    ? withAgentWorktreePolicy(taskPrompt, { baseline: workspace?.baseRef, workspaceKind })
+    : taskPrompt
+}

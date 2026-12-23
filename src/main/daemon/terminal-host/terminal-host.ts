@@ -27,10 +27,7 @@ import {
 import { TerminalHostAgentSessionGenerations } from './terminal-host-agent-session-generations'
 import { resolveTerminalHostSessionCwd } from './terminal-host-session-cwd'
 import { TerminalHostTombstones } from './terminal-host-tombstones'
-import {
-  listLiveTerminalHostSessions,
-  hasLiveTerminalHostSessions
-} from './terminal-host-session-listing'
+import * as listing from './terminal-host-session-listing'
 import { createOrAttachTerminalSession } from './terminal-host-session-create'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -178,7 +175,10 @@ export class TerminalHost {
     )
   }
 
-  write(sessionId: string, data: string): void {
+  write(sessionId: string, data: string, claimFocus?: boolean): void | Promise<void> {
+    if (claimFocus && !data) {
+      return access.getAliveTerminalHostSession(this.sessions, sessionId).prepareInput()
+    }
     writeSessionInput(access.getAliveTerminalHostSession(this.sessions, sessionId), data)
   }
 
@@ -316,8 +316,8 @@ export class TerminalHost {
 
   isKilled = (sessionId: string): boolean => this.killedTombstones.has(sessionId)
   listSessions = (sessionIds?: readonly string[]): SessionInfo[] =>
-    listLiveTerminalHostSessions(this.sessions, this.agentSessionOwners, sessionIds)
-  hasLiveSessions = (): boolean => hasLiveTerminalHostSessions(this.sessions)
+    listing.listLiveTerminalHostSessions(this.sessions, this.agentSessionOwners, sessionIds)
+  hasLiveSessions = (): boolean => listing.hasLiveTerminalHostSessions(this.sessions)
 
   /** Last resort when shutdown overruns its deadline: an async group sweep may not have signalled yet. */
   killLiveSessionGroupsSync = (): void => killLiveSessionGroupsSync(this.sessions.values())
