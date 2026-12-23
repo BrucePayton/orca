@@ -293,7 +293,7 @@ export function prepareSandboxedCommand(
   env?: SandboxEnvironment
 ): PreparedSandboxInvocation {
   if (resolveEffectiveSandboxBackend(policy.backend, env) === 'seatbelt') {
-    const dir = fs.mkdtempSync(path.join(tmpdir(), 'orca-aifc-seatbelt-'))
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'aifc-seatbelt-'))
     const file = path.join(dir, 'sandbox.sb')
     fs.writeFileSync(file, buildSeatbeltProfile(wt, policy, { homeDir: env?.homeDir }), {
       mode: 0o600

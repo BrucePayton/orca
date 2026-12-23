@@ -27,7 +27,7 @@ describe('aifc minimal execution sandbox', () => {
   let outsideDir: string
 
   beforeEach(() => {
-    rootDir = mkdtempSync(path.join(tmpdir(), 'orca-aifc-sandbox-test-'))
+    rootDir = mkdtempSync(path.join(tmpdir(), 'aifc-sandbox-test-'))
     fakeHome = path.join(rootDir, 'home')
     worktreeDir = path.join(rootDir, 'worktree')
     outsideDir = path.join(rootDir, 'outside')
@@ -156,6 +156,7 @@ describe('aifc minimal execution sandbox', () => {
     expect(macPrepared.effectiveBackend).toBe('seatbelt')
     expect(macPrepared.program).toBe('/usr/bin/sandbox-exec')
     const profileFile = macPrepared.args[1] ?? ''
+    expect(path.basename(path.dirname(profileFile)).startsWith('aifc-seatbelt-')).toBe(true)
     expect(existsSync(profileFile)).toBe(true)
     expect(readFileSync(profileFile, 'utf8')).toContain('(deny file-write*)')
     macPrepared.cleanup()
