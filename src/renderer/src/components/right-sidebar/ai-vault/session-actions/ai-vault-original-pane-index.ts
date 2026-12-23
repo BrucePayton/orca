@@ -108,7 +108,12 @@ export function createLazyAiVaultOriginalPaneIndex(
   }
 }
 
-type PaneHint = { paneKey: string; worktreeId?: string; tabId?: string }
+type PaneHint = {
+  paneKey: string
+  worktreeId?: string
+  tabId?: string
+  providerSession?: { transcriptPath?: string } | null
+}
 
 /** Exact provider-session panes in jump priority order; prompt matches are never ownership proof. */
 function exactProviderPaneTiers(
