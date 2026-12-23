@@ -284,9 +284,9 @@ export class AifcNodeBridgeClient {
         const baseSha = this.worktrees.getManagedRecord(pl.wt)?.baseHeadSha
         const git = await wtOps.collectWorktreeGitState(pl.wt, baseSha)
         const ids = { dispatchId: p.dispatchId, runId: p.runId, taskId: p.taskId }
-        const gatePassed = out.gatePassed
+        const { gatePassed, exitCode } = out
         const g1 = { commitSha: git.commitSha, changedFiles: git.changedFiles, gatePassed }
-        const g2 = { gateCommand: p.gateCommand ?? pl.cmd, sandboxBackend: pl.sb, exitCode: 0 }
+        const g2 = { gateCommand: p.gateCommand ?? pl.cmd, sandboxBackend: pl.sb, exitCode }
         const summary = `Completed ${p.dispatchId} (${git.changedFiles.length} changed file(s))`
         this.sendEvt('dispatch.completed', { ...ids, ...g1, ...g2, summary })
       }

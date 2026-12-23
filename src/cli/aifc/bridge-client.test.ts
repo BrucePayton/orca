@@ -408,6 +408,7 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     )
     expect(completed?.data.changedFiles).toEqual(['result.txt'])
     expect(completed?.data.gatePassed).toBe(true)
+    expect(completed?.data.exitCode).toBe(0)
 
     const ffMerge = await gateway.callRpc('worktree.merge', {
       repoRoot: allowedRepo,
@@ -667,5 +668,37 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
 
     const probeAfter = await gateway.callRpc('dispatch.probe', { dispatchId: 'dsp_long' })
     expect(probeAfter).toMatchObject({ ok: true, result: { liveness: 'confirmed_exited' } })
+
+    const gateFailExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_gate_fail',
+      runId: 'run_gate',
+      taskId: 'task_gate_1',
+      worktreePath: allowedRepo,
+      dialect: 'gemini',
+      prompt: 'succeed main command then fail gate with code 2',
+      command: 'printf "main-ok\\n"',
+      gateCommand: 'exit 2',
+      sandboxPolicy: createDefaultSandboxPolicy(allowedRepo, { backend: 'process-guarded' })
+    })
+    expect(gateFailExec.ok).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(
+        gateway?.events.some(
+          (e) => e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_gate_fail'
+        )
+      ).toBe(true)
+    })
+
+    const gateFailedCompleted = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.completed'> =>
+        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_gate_fail'
+    )
+    expect(gateFailedCompleted?.data).toMatchObject({
+      dispatchId: 'dsp_gate_fail',
+      gateCommand: 'exit 2',
+      gatePassed: false,
+      exitCode: 2
+    })
   })
 })

@@ -260,6 +260,14 @@ function execStep(
   })
 }
 
+type StepOut = { code: number | null; stderr: string; err?: string }
+export type MountedStepsResult = {
+  main: StepOut
+  gatePassed: boolean
+  exitCode: number
+  maxMs: number
+}
+
 export async function runMountedDispatchSteps(opts: {
   params: DispatchExecuteParams
   plan: ValidDispatchPlan
@@ -268,11 +276,7 @@ export async function runMountedDispatchSteps(opts: {
   onLog: (data: DispatchLogEventData) => void
   onTimeout: () => void
   isStopped: () => boolean
-}): Promise<{
-  main: { code: number | null; stderr: string; err?: string }
-  gatePassed: boolean
-  maxMs: number
-}> {
+}): Promise<MountedStepsResult> {
   const { params: p, plan: pl } = opts
   const mounted = mountDispatchAssets(pl.wt, p.mountedAssets)
   const a = { AIFC_BACKGROUND_LAUNCH: '1', AIFC_DISPATCH_ID: p.dispatchId, AIFC_RUN_ID: p.runId }
@@ -291,7 +295,9 @@ export async function runMountedDispatchSteps(opts: {
     const gate = runGate
       ? await execStep(p.gateCommand ?? '', pl.wt, pl.policy, env, opts.onChild, onChunk)
       : null
-    return { main, gatePassed: gate ? gate.code === 0 : true, maxMs }
+    const gatePassed = gate ? !gate.err && gate.code === 0 : true
+    const exitCode = gatePassed ? 0 : gate?.code || 1
+    return { main, gatePassed, exitCode, maxMs }
   } finally {
     clearTimeout(timer)
     mounted.cleanup()
