@@ -8,7 +8,7 @@ import EditorFileTab from '../editor-tabs/EditorFileTab'
 import BrowserTab from '../browser-tabs/BrowserTab'
 import type { DropIndicator } from '../strip/drop-indicator'
 import type { TabDragItemData } from '../../tab-group/drag/tab-drag-data'
-import { resolveTerminalItemTab, type TabBarItem } from './tab-bar-item-model'
+import type { TabBarItem } from './tab-bar-item-model'
 import { chatTabLabel, getTabDragLabel } from './tab-bar-item-label'
 import type { TabBarItemActions } from './use-tab-bar-item-actions'
 import {
@@ -221,12 +221,9 @@ function TabBarItemRow({
     return (
       <TerminalSortableTab
         {...sortableTabProps}
-        tab={resolveTerminalItemTab(
-          effectiveItem.data,
-          generatedTabTitlesEnabled,
-          terminalDisambiguation
-        )}
-        signalTitle={effectiveItem.data.title}
+        tab={effectiveItem.data}
+        generatedTitlesEnabled={generatedTabTitlesEnabled}
+        disambiguated={terminalDisambiguation}
         canToggleViewMode={canToggleViewMode}
         isChatView={isChatView}
         onToggleViewMode={viewModeTabId ? () => actions.toggleViewMode(viewModeTabId) : undefined}
