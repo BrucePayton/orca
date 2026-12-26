@@ -1,4 +1,6 @@
 import type { AiVaultSessionTitle } from '../../ai-vault/contracts/ai-vault-session-title'
+import { TUI_AGENT_DISPLAY_NAMES } from '../../agent-launch/catalog/tui-agent-display-names'
+import type { TerminalAgent } from '../../agent-status/identity/terminal-agent'
 import type { Tab } from './tab-types'
 import type { TerminalTab } from '../terminal-tab-types'
 import { isMeaningfulOpenCodeTerminalTitle } from '../../agent-status/title/providers/opencode-terminal-title'
@@ -23,6 +25,7 @@ export type TabNameSources = {
 type PlainShellTabFallbackSources = {
   defaultTitle?: string | null
   launchAgent?: TerminalTab['launchAgent']
+  detectedAgent?: TerminalAgent | null
   startupCwd?: string | null
   worktreeId?: string | null
 }
@@ -87,6 +90,9 @@ function resolvePlainShellFallbackTitle(
     (liveTitle.length > 0 && strippedLiveTitle.length === 0)
   ) {
     return { title: liveTitle, isPlainShellFolder: false }
+  }
+  if ((sources.detectedAgent ?? sources.launchAgent) === 'antigravity') {
+    return { title: TUI_AGENT_DISPLAY_NAMES.antigravity, isPlainShellFolder: false }
   }
   if (!sources.launchAgent) {
     const folderPath =

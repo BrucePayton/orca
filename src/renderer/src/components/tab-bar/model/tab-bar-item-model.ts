@@ -4,6 +4,7 @@ import type {
   Tab,
   WorkspaceVisibleTabType
 } from '../../../../../shared/workspace-layout/tab-groups/tab-types'
+import type { TerminalAgent } from '../../../../../shared/agent-status/identity/terminal-agent'
 import type { TerminalTab } from '../../../../../shared/workspace-layout/terminal-tab-types'
 import {
   applyPlainShellDisambiguation,
@@ -55,11 +56,17 @@ export type TabBarItem =
 export function resolveTerminalItemTab(
   tab: TerminalTab & { unifiedTabId?: string },
   generatedTitlesEnabled: boolean,
-  disambiguated?: PlainShellDisambiguatedLabel
+  disambiguated?: PlainShellDisambiguatedLabel,
+  detectedAgent?: TerminalAgent | null
 ): TerminalTab & { unifiedTabId?: string } {
   return {
     ...tab,
-    title: applyPlainShellDisambiguation(tab, generatedTitlesEnabled, disambiguated, tab.title)
+    title: applyPlainShellDisambiguation(
+      { ...tab, detectedAgent },
+      generatedTitlesEnabled,
+      disambiguated,
+      tab.title
+    )
   }
 }
 
