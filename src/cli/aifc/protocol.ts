@@ -11,6 +11,15 @@ type McpEndpoint = { transport: McpTransportType; command?: string; args?: strin
 export type MountedMcpAsset = AssetIdent & McpEndpoint & { envRefs: string[] }
 export type MountedSkillAsset = AssetIdent & { description?: string; contentMd: string }
 export type MountedDispatchAssets = { mcpServers: MountedMcpAsset[]; skills: MountedSkillAsset[] }
+export type MountedExperienceItem = {
+  id: string
+  title: string
+  rootCause: string
+  solution: string
+  pitfalls: string[]
+  tags: string[]
+  score?: number
+}
 
 export const NODE_BRIDGE_WS_PATH = '/ws/node-bridge' as const
 export const LEGACY_OPENCLAW_INBOUND_WS_PATH = '/ws/openclaw-inbound' as const
@@ -107,7 +116,11 @@ export type WorktreeProvisionResult = { worktreePath: string; branchName: string
 
 type DispatchTarget = { dispatchId: string; runId: string; taskId: string }
 type ExecCmdOpts = { command?: string; gateCommand?: string; effort?: AgentEffortLevel }
-type ExecSchedOpts = { priority?: DispatchPriority; mountedAssets?: MountedDispatchAssets }
+type ExecSchedOpts = {
+  priority?: DispatchPriority
+  mountedAssets?: MountedDispatchAssets
+  mountedExperiences?: MountedExperienceItem[]
+}
 type ExecCore = { worktreePath: string; dialect: AgentDialectId; prompt: string }
 type ExecRequired = ExecCore & { sandboxPolicy: SandboxPolicy }
 export type DispatchExecuteParams = DispatchTarget & ExecCmdOpts & ExecSchedOpts & ExecRequired

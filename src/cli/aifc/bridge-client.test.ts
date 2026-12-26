@@ -701,4 +701,167 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
       exitCode: 2
     })
   })
+
+  it('mounts EXPERIENCE.md standalone and with mountedAssets, injects AIFC_EXPERIENCE_* env vars, excludes .aifc-runtime from changedFiles, and cleans up on success or failure', async () => {
+    gateway = await startMockGateway(200)
+    client = new AifcNodeBridgeClient({
+      gatewayUrl: gateway.url,
+      token: 'node-token-exp',
+      nodeId: 'aifc-exp-node',
+      repoRoots: [allowedRepo],
+      maxSlots: 2,
+      worktreeBaseDir
+    })
+    client.start()
+    await vi.waitFor(() => expect(gateway?.registers.length).toBe(1))
+
+    const provisioned = await gateway.callRpc('worktree.provision', {
+      dispatchId: 'dsp_exp_only',
+      repoRoot: allowedRepo,
+      baseRef: 'main',
+      branchName: 'wt/p2-exp-mount',
+      mode: 'new-child'
+    })
+    if (!provisioned.ok) {
+      throw new Error(provisioned.error.message)
+    }
+    const wtExp = provisioned.result.worktreePath
+    const hasEvt = (event: NodeEventFrame['event'], id: string) =>
+      gateway?.events.some(
+        (e) => e.event === event && 'dispatchId' in e.data && e.data.dispatchId === id
+      )
+    const logsFor = (id: string) =>
+      gateway?.events
+        .filter(
+          (e): e is NodeEventFrame<'dispatch.log'> =>
+            e.event === 'dispatch.log' && e.data.dispatchId === id
+        )
+        .map((l) => l.data.chunk)
+        .join('') ?? ''
+
+    // 1. Standalone mountedExperiences (without mountedAssets)
+    const standaloneExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_exp_only',
+      runId: 'run_exp_1',
+      taskId: 'task_exp_1',
+      worktreePath: wtExp,
+      dialect: 'gemini',
+      prompt: 'Apply anti-pitfall guidance and commit deliverable',
+      mountedExperiences: [
+        {
+          id: 'exp_pitfall_1',
+          title: 'Clean ephemeral runtime files before merge',
+          rootCause: 'Residual untracked files polluted worktree merge checks.',
+          solution: 'Mount ephemeral files only inside .aifc-runtime and auto-clean.',
+          pitfalls: ['Never commit .aifc-runtime', 'Never write to global home config'],
+          tags: ['worktree', 'cleanup'],
+          score: 0.91
+        },
+        {
+          id: 'exp_pitfall_2',
+          title: 'Preserve real gate exit code',
+          rootCause: 'Non-zero gate exit code was normalized to 0.',
+          solution: 'Propagate gate failure exit code in dispatch.completed.',
+          pitfalls: ['Check gatePassed before auto-merge'],
+          tags: ['gate'],
+          score: 0.84
+        }
+      ],
+      command:
+        'test -f "$AIFC_EXPERIENCE_PATH" && grep -q "exp_pitfall_1" "$AIFC_EXPERIENCE_PATH" && grep -q "0.91" "$AIFC_EXPERIENCE_PATH" && printf "exp-standalone:%s\\n" "$AIFC_EXPERIENCE_IDS" && printf "done\\n" > exp-deliverable.txt && git add . && git commit -qm "feat: apply mounted experiences"',
+      gateCommand:
+        'test -f "$AIFC_EXPERIENCE_PATH" && test "$AIFC_EXPERIENCE_IDS" = "exp_pitfall_1,exp_pitfall_2"',
+      sandboxPolicy: createDefaultSandboxPolicy(wtExp)
+    })
+    expect(standaloneExec.ok).toBe(true)
+
+    await vi.waitFor(() => expect(hasEvt('dispatch.completed', 'dsp_exp_only')).toBe(true))
+    expect(existsSync(path.join(wtExp, AIFC_RUNTIME_DIRNAME))).toBe(false)
+    expect(logsFor('dsp_exp_only')).toContain('exp-standalone:exp_pitfall_1,exp_pitfall_2')
+
+    const standaloneCompleted = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.completed'> =>
+        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_exp_only'
+    )
+    expect(standaloneCompleted?.data).toMatchObject({
+      changedFiles: ['exp-deliverable.txt'],
+      gatePassed: true,
+      exitCode: 0
+    })
+    const gitTreeArgs = ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']
+    expect(execFileSync('git', gitTreeArgs, { cwd: wtExp, encoding: 'utf8' }).trim()).toBe(
+      'exp-deliverable.txt'
+    )
+
+    // 2. Combined mountedAssets + mountedExperiences with failing exit code (verify zero residue on failure)
+    const comboFailExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_exp_combo_fail',
+      runId: 'run_exp_2',
+      taskId: 'task_exp_2',
+      worktreePath: wtExp,
+      dialect: 'codex',
+      prompt: 'Verify co-mounted assets + experience env vars then exit non-zero',
+      mountedAssets: {
+        mcpServers: [
+          {
+            id: 'mcp_audit',
+            namespace: 'aifc',
+            name: 'audit-mcp',
+            version: '1.0.0',
+            transport: 'stdio',
+            command: 'node',
+            args: ['audit.js'],
+            envRefs: ['AUDIT_TOKEN']
+          }
+        ],
+        skills: [
+          {
+            id: 'skill_safe',
+            namespace: 'aifc',
+            name: 'safe-patch',
+            version: '1.0.0',
+            contentMd: '# Safe Patch\nKeep changes scoped.\n'
+          }
+        ]
+      },
+      mountedExperiences: [
+        {
+          id: 'exp_combo_fail_1',
+          title: 'Clean runtime even when subprocess crashes',
+          rootCause: 'Failed runs skipped cleanup outside finally block.',
+          solution: 'Always unmount .aifc-runtime inside finally and session termination.',
+          pitfalls: ['Verify zero residue on non-zero exit'],
+          tags: ['reliability'],
+          score: 0.97
+        }
+      ],
+      command:
+        'test -f "$AIFC_MCP_CONFIG_PATH" && test -f "$AIFC_SKILLS_DIR/safe-patch/SKILL.md" && test -f "$AIFC_EXPERIENCE_PATH" && printf "combo-ok:%s\\n" "$AIFC_EXPERIENCE_IDS" && exit 7',
+      sandboxPolicy: createDefaultSandboxPolicy(wtExp)
+    })
+    expect(comboFailExec.ok).toBe(true)
+
+    await vi.waitFor(() => expect(hasEvt('dispatch.failed', 'dsp_exp_combo_fail')).toBe(true))
+    expect(existsSync(path.join(wtExp, AIFC_RUNTIME_DIRNAME))).toBe(false)
+    expect(logsFor('dsp_exp_combo_fail')).toContain('combo-ok:exp_combo_fail_1')
+
+    const comboFailed = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.failed'> =>
+        e.event === 'dispatch.failed' && e.data.dispatchId === 'dsp_exp_combo_fail'
+    )
+    expect(comboFailed?.data).toMatchObject({
+      dispatchId: 'dsp_exp_combo_fail',
+      reason: 'process_exited',
+      exitCode: 7
+    })
+
+    const cleanupRes = await gateway.callRpc('worktree.cleanup', {
+      repoRoot: allowedRepo,
+      worktreePath: wtExp,
+      branchName: 'wt/p2-exp-mount',
+      force: true
+    })
+    expect(cleanupRes).toMatchObject({ ok: true, result: { cleaned: true } })
+    expect(existsSync(wtExp)).toBe(false)
+  })
 })

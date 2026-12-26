@@ -5,7 +5,7 @@ import { WebSocket, type RawData } from 'ws'
 import * as mounter from './asset-mounter'
 import * as idle from './idle-sensor'
 import * as proto from './protocol'
-import { resolveEffectiveSandboxBackend } from './sandbox'
+import { resolveCanonicalPath, resolveEffectiveSandboxBackend } from './sandbox'
 import * as wtOps from './worktree-ops'
 
 type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
@@ -19,7 +19,7 @@ type OptIdle = OptIdleA & { idleSensor?: idle.AifcIdleSensor }
 export type AifcBridgeOptions = OptAuth & OptHost & OptSb & OptTimers & OptRuntime & OptIdle
 
 type SessionStop = 'cancelled' | 'timeout' | 'preempted'
-type SessionHead = { id: string; params: proto.DispatchExecuteParams }
+type SessionHead = { id: string; wt: string; params: proto.DispatchExecuteParams }
 type SessionTail = { child: ChildProcess | null; stop: SessionStop | null }
 type ActiveSession = SessionHead & SessionTail & { priority: proto.DispatchPriority }
 type TimerHandle = ReturnType<typeof setTimeout>
@@ -37,7 +37,6 @@ export class AifcNodeBridgeClient {
   readonly maxSlots: number
   readonly repoRoots: string[]
   readonly idleSensor: idle.AifcIdleSensor
-
   private readonly opts: AifcBridgeOptions
   private readonly defSb: 'seatbelt' | 'process-guarded'
   private readonly worktrees: wtOps.AifcWorktreeManager
@@ -55,12 +54,12 @@ export class AifcNodeBridgeClient {
     this.repoRoots = wtOps.normalizeRepoWhitelist(opts.repoRoots, opts.cwd)
     this.defSb = resolveEffectiveSandboxBackend(opts.sandboxBackend ?? 'seatbelt')
     this.st.hbMs = opts.heartbeatIntervalMs ?? proto.NODE_HEARTBEAT_INTERVAL_MS
-    const idleA = { idleThresholdSec: opts.idleThresholdSec, activeWindow: opts.activeWindow }
-    const idleCfg = { ...idleA, preemptOnUserActive: opts.preemptOnUserActive }
-    this.idleSensor = opts.idleSensor ?? new idle.AifcIdleSensor(idleCfg)
+    this.idleSensor = opts.idleSensor ?? new idle.AifcIdleSensor(opts)
     const wtA = { allowedRepoRoots: this.repoRoots, nodeId: this.nodeId }
-    const wtCfg = { ...wtA, worktreeBaseDir: opts.worktreeBaseDir }
-    this.worktrees = new wtOps.AifcWorktreeManager(wtCfg)
+    this.worktrees = new wtOps.AifcWorktreeManager({
+      ...wtA,
+      worktreeBaseDir: opts.worktreeBaseDir
+    })
   }
 
   start(): void {
@@ -176,19 +175,17 @@ export class AifcNodeBridgeClient {
   }
 
   private onMessage(socket: WebSocket, raw: RawData, regOnce: () => void): void {
-    let f: unknown
+    let f: unknown = null
     try {
       f = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
-    } catch {
-      return
-    }
+    } catch {}
     if (!isObj(f)) {
       return
     }
     if (f.type === 'event' && (f.event === 'node.bridge.ready' || f.event === 'inbound.ready')) {
-      const d = isObj(f.data) ? f.data : null
-      if (d && typeof d.heartbeatIntervalMs === 'number' && d.heartbeatIntervalMs > 0) {
-        this.st.hbMs = d.heartbeatIntervalMs
+      const hb = isObj(f.data) ? f.data.heartbeatIntervalMs : 0
+      if (typeof hb === 'number' && hb > 0) {
+        this.st.hbMs = hb
       }
       regOnce()
     } else if (proto.isNodeRegisterOkFrame(f)) {
@@ -221,9 +218,8 @@ export class AifcNodeBridgeClient {
         return this.startDispatch(req.params)
       case 'dispatch.cancel': {
         const s = this.active.get(req.params.dispatchId)
-        return s
-          ? (await this.killSession(s, 'cancelled'), { cancelled: true })
-          : { cancelled: false }
+        const ok = Boolean(s && (await this.killSession(s, 'cancelled'), true))
+        return { cancelled: ok }
       }
       case 'dispatch.probe': {
         const child = this.active.get(req.params.dispatchId)?.child ?? null
@@ -232,30 +228,33 @@ export class AifcNodeBridgeClient {
       }
       case 'worktree.merge':
         return this.worktrees.merge(req.params)
-      case 'worktree.cleanup':
+      case 'worktree.cleanup': {
+        const wt = resolveCanonicalPath(req.params.worktreePath)
+        const onWt = [...this.active.values()].filter((s) => s.wt === wt)
+        await Promise.all(onWt.map((s) => this.killSession(s, 'cancelled')))
         return this.worktrees.cleanup(req.params)
+      }
     }
   }
 
   private startDispatch(p: proto.DispatchExecuteParams): proto.DispatchExecuteResult {
-    if (this.st.stop) {
-      throw rpcErr('NODE_DRAINING', 'Node is shutting down')
+    const id = p.dispatchId
+    const preErr: [string, string] | false =
+      (this.st.stop && ['NODE_DRAINING', 'Node is shutting down']) ||
+      (this.active.has(id) && ['DUPLICATE_DISPATCH', `Dispatch already running: ${id}`]) ||
+      (this.active.size >= this.maxSlots && ['MAX_SLOTS_EXCEEDED', `Max slots (${this.maxSlots})`])
+    if (preErr) {
+      throw rpcErr(preErr[0], preErr[1])
     }
-    if (this.active.has(p.dispatchId)) {
-      throw rpcErr('DUPLICATE_DISPATCH', `Dispatch already running: ${p.dispatchId}`)
-    }
-    if (this.active.size >= this.maxSlots) {
-      throw rpcErr('MAX_SLOTS_EXCEEDED', `Max slots reached (${this.maxSlots})`)
-    }
-    const envCmd = process.env.AIFC_AGENT_COMMAND || process.env.ORCA_AIFC_AGENT_COMMAND || DEF_CMD
+    const envCmd = process.env.AIFC_AGENT_COMMAND || DEF_CMD
     const auth = (wt: string) => this.worktrees.isAuthorizedWorktreeOrRepo(wt)
     const plan = mounter.prepareDispatchExecutionPlan(p, this.defSb, auth, envCmd)
     if (!plan.ok) {
       this.emitFail(p, ['sandbox_blocked', plan.detail, plan.sb])
       throw rpcErr('SANDBOX_BLOCKED', plan.detail)
     }
-    const priority = p.priority ?? 'normal'
-    const s: ActiveSession = { id: p.dispatchId, params: p, priority, child: null, stop: null }
+    const head = { id: p.dispatchId, wt: plan.wt, params: p }
+    const s: ActiveSession = { ...head, priority: p.priority ?? 'normal', child: null, stop: null }
     this.active.set(p.dispatchId, s)
     this.syncPreemptWatch()
     void this.runSession(s, p, plan)
@@ -302,6 +301,7 @@ export class AifcNodeBridgeClient {
     this.active.delete(s.id)
     this.exited.set(s.id, 'confirmed_exited')
     await wtOps.terminateWorktreeProcess(s.child)
+    mounter.unmountDispatchAssets(s.wt)
   }
 
   private emitFail(p: proto.DispatchExecuteParams, [reason, detail, sb, c]: FailTuple): void {
