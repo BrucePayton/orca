@@ -74,6 +74,12 @@ an immutable public source revision and combines it with its deployment configur
 relay and push images, and checks for secrets without cloud credentials. Private CI
 also validates Terraform, scans the SQL proxy and broker, and runs deployment contracts.
 
+## Self-hosted mobile access
+
+For one desktop and an existing Linux server, the [SSH and WebSocket setup](self-hosted/README.md)
+uses Orca Mobile’s direct pairing protocol without a hosted account. It runs independently of the
+director and cells. Use TLS at the public ingress when available.
+
 ## Local development
 
 ```sh
