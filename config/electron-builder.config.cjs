@@ -1053,6 +1053,11 @@ module.exports = {
       ...commonExtraResources,
       browserRelayResource,
       worktreeCowCloneExtraResource,
+      {
+        from: 'cloud/self-hosted',
+        to: 'self-hosted',
+        filter: ['mobile.mjs', 'nginx.conf', 'install-mac.sh', 'install.sh', 'README.md']
+      },
       ...createPlatformRustHelperResources('darwin'),
       ...createPackagedRuntimeNodeModuleResources('darwin'),
       {

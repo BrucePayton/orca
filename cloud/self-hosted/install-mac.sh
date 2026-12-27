@@ -28,5 +28,10 @@ printf '#!/bin/bash\nexport ORCA_BACKGROUND_LAUNCH=1\nexec %q %q pair\n' "$binar
 chmod 700 "$dir/pair.command"
 if launchctl print "$domain/$label" >/dev/null 2>&1; then
   launchctl bootout "$domain/$label"
+  # launchd can still own the old service label after bootout returns.
+  for attempt in {1..50}; do
+    launchctl print "$domain/$label" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
 fi
 launchctl bootstrap "$domain" "$plist"

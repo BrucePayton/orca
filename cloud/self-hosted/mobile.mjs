@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 const dir = process.env.ORCA_MOBILE_DIR || join(homedir(), '.orca-mobile')
 const file = join(dir, 'relay.json')
 const [, , action, sshHost, origin] = process.argv
+const awakeFile = join(dir, 'keep-awake')
 const route = /^[a-f0-9]{48}$/
 function validate(config) {
   if (
@@ -92,6 +93,40 @@ function forward(socket) {
   socket.pipe(local).pipe(socket)
 }
 
+function manageIdleSleep(signal) {
+  if (process.platform !== 'darwin') return
+  let assertion
+  function refresh() {
+    try {
+      if (existsSync(awakeFile) && runtimePort()) {
+        if (assertion) return
+        assertion = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], {
+          stdio: 'ignore'
+        })
+        assertion.on('error', (error) => console.error('Cannot prevent idle sleep:', error.message))
+        assertion.once('close', () => {
+          assertion = undefined
+        })
+        return
+      }
+    } catch {
+      // The runtime's metadata disappears when Orca quits.
+    }
+    assertion?.kill()
+  }
+  refresh()
+  const timer = setInterval(refresh, 10000)
+  timer.unref()
+  signal.addEventListener(
+    'abort',
+    () => {
+      clearInterval(timer)
+      assertion?.kill()
+    },
+    { once: true }
+  )
+}
+
 async function tunnel(alias) {
   const server = createServer(forward)
   server.maxConnections = 128
@@ -101,6 +136,7 @@ async function tunnel(alias) {
   })
   const { port } = server.address()
   const stop = new AbortController()
+  manageIdleSleep(stop.signal)
   let child
   for (const signal of ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
@@ -138,6 +174,7 @@ async function tunnel(alias) {
     )
     await new Promise((resolve, reject) => {
       child.once('error', (error) => {
+        stop.abort()
         server.close()
         reject(error)
       })
@@ -151,8 +188,10 @@ async function tunnel(alias) {
   }
 }
 
-if (!['init', 'render', 'start', 'check', 'pair'].includes(action)) {
-  throw new Error('Use init <ssh-alias> <origin>, render, start, check or pair.')
+if (!['init', 'render', 'start', 'check', 'pair', 'awake-on', 'awake-off'].includes(action)) {
+  throw new Error(
+    'Use init <ssh-alias> <origin>, render, start, check, pair, awake-on or awake-off.'
+  )
 }
 if (action === 'init') init()
 const config = validate(JSON.parse(readFileSync(file, 'utf8')))
@@ -166,6 +205,16 @@ switch (action) {
     })
     break
   }
+  case 'awake-on':
+  case 'awake-off':
+    if (process.platform !== 'darwin') throw new Error('Idle sleep control requires macOS.')
+    if (action === 'awake-on') writeFileSync(awakeFile, '', { mode: 0o600 })
+    else rmSync(awakeFile, { force: true })
+    console.log(
+      'Keep awake while Orca and the tunnel service run: %s (applies within 10s)',
+      action === 'awake-on' ? 'on' : 'off'
+    )
+    break
   case 'start':
     await tunnel(config.sshHost)
     break

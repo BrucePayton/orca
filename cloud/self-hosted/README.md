@@ -23,6 +23,23 @@ launchctl print "gui/$(id -u)/local.orca.mobile-tunnel"
 
 check 只验证 WebSocket 握手。扫码成功后在手机查看工作区和自动化任务，才可确认设备授权已完成。若握手失败，检查服务器 TCP 443 入站、SSH 别名、桌面是否在运行、Orca 的 IPv4 WebSocket 监听及网络对明文 WebSocket 的限制。
 
+## macOS 防止空闲休眠
+
+安装中转服务后可选用系统自带的 caffeinate。开启后，只要服务在运行并能检测到 Orca 的本地 WebSocket 进程，就会阻止空闲休眠，屏幕仍可熄灭。设置保存在本机，约 10 秒内生效。退出 Orca 或停止中转服务后释放。使用电池时也会耗电。不会阻止合盖、手动睡眠或低电量保护。
+
+```sh
+node ~/.orca-mobile/mobile.mjs awake-on
+pmset -g assertions | grep caffeinate
+```
+
+恢复系统默认空闲休眠策略
+
+```sh
+node ~/.orca-mobile/mobile.mjs awake-off
+```
+
+macOS 安装包中的脚本和说明位于 `Orca.app/Contents/Resources/self-hosted`。更新桌面后，可从该目录运行 `bash install-mac.sh` 刷新已配置的本机服务，保留路由和防休眠设置。
+
 ## 在自己的服务器上部署
 
 桌面需有 Node.js 24+、OpenSSH 和 Orca CLI。Linux 服务器需有 Docker，443 与 17668 空闲。确认 SSH 主机指纹已受信且允许反向转发，GatewayPorts 保持 no。建议隧道使用只允许回环转发至 17668 的独立 SSH 账号，部署使用有 Docker 权限的管理账号。以下命令在本目录执行，替换 SSH 别名和示例 IP。
