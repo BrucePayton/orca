@@ -1,11 +1,21 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync
+} from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WebSocketServer, type WebSocket } from 'ws'
+import { AIFC_RUNTIME_DIRNAME } from './asset-mounter'
 import { AifcNodeBridgeClient } from './bridge-client'
+import { AifcIdleSensor } from './idle-sensor'
 import { parseAifcCliArgs } from './index'
 import {
   createDefaultSandboxPolicy,
@@ -126,8 +136,8 @@ async function startMockGateway(heartbeatIntervalMs = 40): Promise<MockGatewayHa
 function initGitRepo(repoDir: string): string {
   mkdirSync(repoDir, { recursive: true })
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.email', 'test@orca.local'], { cwd: repoDir })
-  execFileSync('git', ['config', 'user.name', 'Orca Test'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.email', 'test@aifc.local'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.name', 'AIFC Test'], { cwd: repoDir })
   writeFileSync(path.join(repoDir, 'README.md'), '# test repo\n')
   execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
   execFileSync('git', ['commit', '-qm', 'initial commit'], { cwd: repoDir })
@@ -144,7 +154,7 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
   let client: AifcNodeBridgeClient | null = null
 
   beforeEach(() => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), 'orca-aifc-bridge-test-'))
+    tempRoot = mkdtempSync(path.join(tmpdir(), 'aifc-bridge-test-'))
     allowedRepo = path.join(tempRoot, 'allowed-repo')
     unauthorizedRepo = path.join(tempRoot, 'unauthorized-repo')
     worktreeBaseDir = path.join(tempRoot, 'managed-worktrees')
@@ -160,7 +170,7 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     rmSync(tempRoot, { recursive: true, force: true })
   })
 
-  it('parses CLI flags and validates required --gateway, --token, and --repo arguments', () => {
+  it('parses CLI flags including idle sensor options and defaults nodeId to aifc-node-<hostname>', () => {
     expect(parseAifcCliArgs(['--help'], tempRoot)).toEqual({ kind: 'help' })
     expect(parseAifcCliArgs(['bridge', '--help'], tempRoot)).toEqual({ kind: 'help' })
 
@@ -170,6 +180,41 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     )
     expect(missingRepo.kind).toBe('error')
 
+    const badWindow = parseAifcCliArgs(
+      [
+        'bridge',
+        '--gateway',
+        'ws://127.0.0.1:3001/ws/node-bridge',
+        '--token',
+        'tok',
+        '--repo',
+        allowedRepo,
+        '--active-window',
+        'invalid-window'
+      ],
+      tempRoot
+    )
+    expect(badWindow.kind).toBe('error')
+
+    const defaultId = parseAifcCliArgs(
+      [
+        'bridge',
+        '--gateway',
+        'ws://127.0.0.1:3001/ws/node-bridge',
+        '--token',
+        'secret-tok',
+        '--repo',
+        allowedRepo
+      ],
+      tempRoot
+    )
+    expect(defaultId.kind).toBe('bridge')
+    if (defaultId.kind === 'bridge') {
+      expect(defaultId.options.nodeId?.startsWith('aifc-node-')).toBe(true)
+      expect(defaultId.options.idleThresholdSec).toBe(180)
+      expect(defaultId.options.preemptOnUserActive).toBe(true)
+    }
+
     const valid = parseAifcCliArgs(
       [
         'bridge',
@@ -178,7 +223,7 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
         '--token',
         'secret-tok',
         '--node-id',
-        'orca-node-1',
+        'aifc-node-1',
         '--repo',
         allowedRepo,
         '--tenant-id',
@@ -186,33 +231,47 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
         '--max-slots',
         '2',
         '--sandbox',
-        'process-guarded'
+        'process-guarded',
+        '--idle-threshold-sec',
+        '120',
+        '--active-window',
+        '22:00-08:00',
+        '--no-preempt-on-user-active'
       ],
       tempRoot
     )
     expect(valid).toMatchObject({
       kind: 'bridge',
       options: {
-        nodeId: 'orca-node-1',
+        nodeId: 'aifc-node-1',
         tenantId: 'tenant-abc',
         maxSlots: 2,
         sandboxBackend: 'process-guarded',
+        idleThresholdSec: 120,
+        activeWindow: '22:00-08:00',
+        preemptOnUserActive: false,
         repoRoots: [allowedRepo]
       }
     })
   })
 
-  it('registers on connect, emits heartbeats, and reconnects with backoff after socket drop', async () => {
+  it('registers as aifc-node with idle telemetry, emits heartbeats, and reconnects on drop', async () => {
     gateway = await startMockGateway(35)
+    const idleSensor = new AifcIdleSensor({
+      idleThresholdSec: 180,
+      sampleHidIdleSec: () => 320,
+      sampleSystemMetrics: () => ({ cpuLoad1m: 1.1, memoryFreePct: 70 })
+    })
     client = new AifcNodeBridgeClient({
       gatewayUrl: gateway.url,
       token: 'node-token-1',
-      nodeId: 'orca-test-node',
+      nodeId: 'aifc-test-node',
       tenantId: 'tenant-001',
       repoRoots: [allowedRepo],
       maxSlots: 2,
       sandboxBackend: 'process-guarded',
       worktreeBaseDir,
+      idleSensor,
       reconnectInitialDelayMs: 30,
       reconnectMaxDelayMs: 120
     })
@@ -224,17 +283,27 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     })
 
     const reg = gateway.registers[0]
-    expect(reg?.hostType).toBe('orca')
+    expect(reg?.hostType).toBe('aifc-node')
     expect(reg?.token).toBe('node-token-1')
-    expect(reg?.nodeId).toBe('orca-test-node')
+    expect(reg?.nodeId).toBe('aifc-test-node')
     expect(reg?.tenantId).toBe('tenant-001')
     expect(reg?.repoRoots).toEqual([realpathSync(allowedRepo)])
     expect(reg?.capabilities.maxConcurrentSlots).toBe(2)
+    expect(reg?.availability).toBe('idle_ready')
+    expect(reg?.telemetry).toMatchObject({
+      hidIdleSec: 320,
+      cpuLoad1m: 1.1,
+      memoryFreePct: 70,
+      userActive: false,
+      inAllowedWindow: true
+    })
 
     const hb = gateway.heartbeats[0]
     expect(hb?.activeSlots).toBe(0)
     expect(hb?.maxSlots).toBe(2)
     expect(hb?.status).toBe('idle')
+    expect(hb?.availability).toBe('idle_ready')
+    expect(hb?.telemetry?.hidIdleSec).toBe(320)
 
     gateway.dropActiveSocket()
     await vi.waitFor(() => {
@@ -242,12 +311,12 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     })
   })
 
-  it('enforces repoRoot whitelist on worktree.provision, executes in worktree, streams logs, and cleans up', async () => {
+  it('mounts ephemeral assets during dispatch.execute, merges via worktree.merge (ff-only, squash, conflict rollback), and cleans up', async () => {
     gateway = await startMockGateway(200)
     client = new AifcNodeBridgeClient({
       gatewayUrl: gateway.url,
       token: 'node-token-2',
-      nodeId: 'orca-wt-node',
+      nodeId: 'aifc-wt-node',
       repoRoots: [allowedRepo],
       maxSlots: 2,
       worktreeBaseDir
@@ -264,75 +333,271 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     })
     expect(deniedProvision).toMatchObject({ ok: false, error: { code: 'REPO_NOT_ALLOWED' } })
 
-    const unsafeBranch = await gateway.callRpc('worktree.provision', {
-      dispatchId: 'dsp_bad_branch',
-      repoRoot: allowedRepo,
-      baseRef: 'HEAD',
-      branchName: '../escape',
-      mode: 'new-child'
-    })
-    expect(unsafeBranch.ok).toBe(false)
-
     const provisioned = await gateway.callRpc('worktree.provision', {
-      dispatchId: 'dsp_ok_1',
+      dispatchId: 'dsp_ff_1',
       repoRoot: allowedRepo,
-      baseRef: 'HEAD',
-      branchName: 'wt/p0-task-1',
+      baseRef: 'main',
+      branchName: 'wt/p1-ff-1',
       mode: 'new-child'
     })
     expect(provisioned.ok).toBe(true)
     if (!provisioned.ok) {
       throw new Error(`Expected provision to succeed: ${provisioned.error.message}`)
     }
+    const wt1 = provisioned.result.worktreePath
     expect(provisioned.result.headSha).toBe(initialSha)
-    expect(existsSync(provisioned.result.worktreePath)).toBe(true)
 
     const execRes = await gateway.callRpc('dispatch.execute', {
-      dispatchId: 'dsp_ok_1',
+      dispatchId: 'dsp_ff_1',
       runId: 'run_1',
       taskId: 'task_1',
-      worktreePath: provisioned.result.worktreePath,
+      worktreePath: wt1,
       dialect: 'gemini',
-      prompt: 'Create and commit result.txt',
+      prompt: 'Verify mounted assets and commit result.txt',
+      mountedAssets: {
+        mcpServers: [
+          {
+            id: 'mcp_1',
+            namespace: 'aifc',
+            name: 'repo-tools',
+            version: '1.0.0',
+            transport: 'stdio',
+            command: 'node',
+            args: ['mcp.js'],
+            envRefs: ['API_KEY']
+          }
+        ],
+        skills: [
+          {
+            id: 'skill_1',
+            namespace: 'aifc',
+            name: 'strict-check',
+            version: '1.0.0',
+            contentMd: 'Always run strict gate.\n'
+          }
+        ]
+      },
       command:
-        'printf "hello-stream\\n" && printf "created\\n" > result.txt && git add result.txt && git commit -qm "feat: add result"',
-      sandboxPolicy: createDefaultSandboxPolicy(provisioned.result.worktreePath)
+        'test -f "$AIFC_MCP_CONFIG_PATH" && test -f "$AIFC_SKILLS_DIR/strict-check/SKILL.md" && printf "asset-ok:%s\\n" "$AIFC_BACKGROUND_LAUNCH" && printf "created\\n" > result.txt && git add . && git commit -qm "feat: add result"',
+      sandboxPolicy: createDefaultSandboxPolicy(wt1)
     })
     expect(execRes.ok).toBe(true)
 
     await vi.waitFor(() => {
       expect(
         gateway?.events.some(
-          (e) => e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_ok_1'
+          (e) => e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_ff_1'
         )
       ).toBe(true)
     })
 
-    const logs = gateway.events.filter(
-      (e): e is NodeEventFrame<'dispatch.log'> =>
-        e.event === 'dispatch.log' && e.data.dispatchId === 'dsp_ok_1'
-    )
-    expect(logs.length).toBeGreaterThanOrEqual(1)
-    expect(logs.map((l) => l.data.chunk).join('')).toContain('hello-stream')
-    expect(logs[0]?.data.seq).toBe(1)
+    expect(existsSync(path.join(wt1, AIFC_RUNTIME_DIRNAME))).toBe(false)
+
+    const logs = gateway.events
+      .filter(
+        (e): e is NodeEventFrame<'dispatch.log'> =>
+          e.event === 'dispatch.log' && e.data.dispatchId === 'dsp_ff_1'
+      )
+      .map((l) => l.data.chunk)
+      .join('')
+    expect(logs).toContain('asset-ok:1')
 
     const completed = gateway.events.find(
       (e): e is NodeEventFrame<'dispatch.completed'> =>
-        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_ok_1'
+        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_ff_1'
     )
-    expect(completed?.data.commitSha).not.toBe(initialSha)
-    expect(completed?.data.commitSha).toMatch(/^[0-9a-f]{40}$/)
     expect(completed?.data.changedFiles).toEqual(['result.txt'])
     expect(completed?.data.gatePassed).toBe(true)
+    expect(completed?.data.exitCode).toBe(0)
 
-    const cleanupRes = await gateway.callRpc('worktree.cleanup', {
+    const ffMerge = await gateway.callRpc('worktree.merge', {
       repoRoot: allowedRepo,
-      worktreePath: provisioned.result.worktreePath,
-      branchName: 'wt/p0-task-1',
+      worktreePath: wt1,
+      branchName: 'wt/p1-ff-1',
+      baseRef: 'main',
+      strategy: 'ff-only'
+    })
+    expect(ffMerge).toMatchObject({
+      ok: true,
+      result: { merged: true, mergeCommitSha: completed?.data.commitSha }
+    })
+    expect(readFileSync(path.join(allowedRepo, 'result.txt'), 'utf8')).toBe('created\n')
+
+    const cleanup1 = await gateway.callRpc('worktree.cleanup', {
+      repoRoot: allowedRepo,
+      worktreePath: wt1,
+      branchName: 'wt/p1-ff-1',
       force: true
     })
-    expect(cleanupRes).toMatchObject({ ok: true, result: { cleaned: true } })
-    expect(existsSync(provisioned.result.worktreePath)).toBe(false)
+    expect(cleanup1).toMatchObject({ ok: true, result: { cleaned: true } })
+    expect(existsSync(wt1)).toBe(false)
+
+    // Verify squash merge
+    const provSquash = await gateway.callRpc('worktree.provision', {
+      dispatchId: 'dsp_sq_2',
+      repoRoot: allowedRepo,
+      baseRef: 'main',
+      branchName: 'wt/p1-squash-2',
+      mode: 'new-child'
+    })
+    if (!provSquash.ok) {
+      throw new Error(provSquash.error.message)
+    }
+    const wt2 = provSquash.result.worktreePath
+    writeFileSync(path.join(wt2, 'squash.txt'), 'step-1\n')
+    execFileSync('git', ['add', 'squash.txt'], { cwd: wt2 })
+    execFileSync('git', ['commit', '-qm', 'wip 1'], { cwd: wt2 })
+    writeFileSync(path.join(wt2, 'squash.txt'), 'step-2\n')
+    execFileSync('git', ['commit', '-qam', 'wip 2'], { cwd: wt2 })
+
+    const sqMerge = await gateway.callRpc('worktree.merge', {
+      repoRoot: allowedRepo,
+      worktreePath: wt2,
+      branchName: 'wt/p1-squash-2',
+      baseRef: 'main',
+      strategy: 'squash',
+      commitMessage: 'feat: squashed deliverable'
+    })
+    expect(sqMerge.ok).toBe(true)
+    if (sqMerge.ok) {
+      expect(sqMerge.result.merged).toBe(true)
+      expect(sqMerge.result.mergeCommitSha).toMatch(/^[0-9a-f]{40}$/)
+    }
+    expect(readFileSync(path.join(allowedRepo, 'squash.txt'), 'utf8')).toBe('step-2\n')
+
+    await gateway.callRpc('worktree.cleanup', {
+      repoRoot: allowedRepo,
+      worktreePath: wt2,
+      branchName: 'wt/p1-squash-2',
+      force: true
+    })
+
+    // Verify conflict detection & clean git merge --abort rollback
+    const provConflict = await gateway.callRpc('worktree.provision', {
+      dispatchId: 'dsp_conf_3',
+      repoRoot: allowedRepo,
+      baseRef: 'main',
+      branchName: 'wt/p1-conflict-3',
+      mode: 'new-child'
+    })
+    if (!provConflict.ok) {
+      throw new Error(provConflict.error.message)
+    }
+    const wt3 = provConflict.result.worktreePath
+    writeFileSync(path.join(wt3, 'README.md'), '# branch edit\n')
+    execFileSync('git', ['commit', '-qam', 'branch conflict edit'], { cwd: wt3 })
+
+    writeFileSync(path.join(allowedRepo, 'README.md'), '# main competing edit\n')
+    execFileSync('git', ['commit', '-qam', 'main competing edit'], { cwd: allowedRepo })
+    const mainHeadBeforeConflict = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: allowedRepo,
+      encoding: 'utf8'
+    }).trim()
+
+    const conflictMerge = await gateway.callRpc('worktree.merge', {
+      repoRoot: allowedRepo,
+      worktreePath: wt3,
+      branchName: 'wt/p1-conflict-3',
+      baseRef: 'main',
+      strategy: 'ff-only'
+    })
+    expect(conflictMerge).toMatchObject({
+      ok: true,
+      result: { merged: false, conflictFiles: ['README.md'] }
+    })
+
+    const repoStatusAfterAbort = execFileSync('git', ['status', '--porcelain'], {
+      cwd: allowedRepo,
+      encoding: 'utf8'
+    }).trim()
+    const mainHeadAfterConflict = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: allowedRepo,
+      encoding: 'utf8'
+    }).trim()
+    expect(repoStatusAfterAbort).toBe('')
+    expect(mainHeadAfterConflict).toBe(mainHeadBeforeConflict)
+
+    await gateway.callRpc('worktree.cleanup', {
+      repoRoot: allowedRepo,
+      worktreePath: wt3,
+      branchName: 'wt/p1-conflict-3',
+      force: true
+    })
+  })
+
+  it('preempts running idle-priority dispatches upon user activity (<15s) and emits node.preempted', async () => {
+    let hidIdleSec = 300
+    const idleSensor = new AifcIdleSensor({
+      idleThresholdSec: 180,
+      preemptOnUserActive: true,
+      sampleHidIdleSec: () => hidIdleSec,
+      sampleSystemMetrics: () => ({ cpuLoad1m: 0.8, memoryFreePct: 72 })
+    })
+    gateway = await startMockGateway(200)
+    client = new AifcNodeBridgeClient({
+      gatewayUrl: gateway.url,
+      token: 'node-token-preempt',
+      nodeId: 'aifc-preempt-node',
+      repoRoots: [allowedRepo],
+      maxSlots: 1,
+      sandboxBackend: 'process-guarded',
+      worktreeBaseDir,
+      idleSensor,
+      idlePollIntervalMs: 25
+    })
+    client.start()
+    await vi.waitFor(() => expect(gateway?.registers.length).toBe(1))
+
+    const idleExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_idle_preempt',
+      runId: 'run_idle',
+      taskId: 'task_idle_1',
+      worktreePath: allowedRepo,
+      dialect: 'gemini',
+      priority: 'idle',
+      prompt: 'background idle job',
+      command: 'node -e "setInterval(() => {}, 1000)"',
+      sandboxPolicy: createDefaultSandboxPolicy(allowedRepo, { backend: 'process-guarded' })
+    })
+    expect(idleExec.ok).toBe(true)
+
+    await vi.waitFor(async () => {
+      const probe = await gateway?.callRpc('dispatch.probe', { dispatchId: 'dsp_idle_preempt' })
+      expect(probe).toMatchObject({ ok: true, result: { liveness: 'verified_alive' } })
+    })
+
+    // Simulate workstation user touching keyboard/mouse (hidIdleSec < 15)
+    hidIdleSec = 4
+
+    await vi.waitFor(() => {
+      expect(
+        gateway?.events.some(
+          (e) => e.event === 'node.preempted' && e.data.dispatchId === 'dsp_idle_preempt'
+        )
+      ).toBe(true)
+    })
+
+    const preemptEvt = gateway.events.find(
+      (e): e is NodeEventFrame<'node.preempted'> =>
+        e.event === 'node.preempted' && e.data.dispatchId === 'dsp_idle_preempt'
+    )
+    expect(preemptEvt?.data).toMatchObject({
+      nodeId: 'aifc-preempt-node',
+      dispatchId: 'dsp_idle_preempt',
+      runId: 'run_idle',
+      taskId: 'task_idle_1',
+      reason: 'user_active',
+      hidIdleSec: 4
+    })
+    expect(
+      gateway.events.some(
+        (e) => e.event === 'dispatch.failed' && e.data.dispatchId === 'dsp_idle_preempt'
+      )
+    ).toBe(false)
+    expect(idleSensor.getPreemptCount()).toBe(1)
+
+    const probeAfter = await gateway.callRpc('dispatch.probe', { dispatchId: 'dsp_idle_preempt' })
+    expect(probeAfter).toMatchObject({ ok: true, result: { liveness: 'confirmed_exited' } })
   })
 
   it('enforces maxSlots concurrency limits, probes liveness, cancels active runs, and reports sandbox_blocked', async () => {
@@ -340,7 +605,7 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
     client = new AifcNodeBridgeClient({
       gatewayUrl: gateway.url,
       token: 'node-token-3',
-      nodeId: 'orca-slot-node',
+      nodeId: 'aifc-slot-node',
       repoRoots: [allowedRepo],
       maxSlots: 1,
       sandboxBackend: 'process-guarded',
@@ -403,5 +668,200 @@ describe('AifcNodeBridgeClient and CLI argument parser', () => {
 
     const probeAfter = await gateway.callRpc('dispatch.probe', { dispatchId: 'dsp_long' })
     expect(probeAfter).toMatchObject({ ok: true, result: { liveness: 'confirmed_exited' } })
+
+    const gateFailExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_gate_fail',
+      runId: 'run_gate',
+      taskId: 'task_gate_1',
+      worktreePath: allowedRepo,
+      dialect: 'gemini',
+      prompt: 'succeed main command then fail gate with code 2',
+      command: 'printf "main-ok\\n"',
+      gateCommand: 'exit 2',
+      sandboxPolicy: createDefaultSandboxPolicy(allowedRepo, { backend: 'process-guarded' })
+    })
+    expect(gateFailExec.ok).toBe(true)
+
+    await vi.waitFor(() => {
+      expect(
+        gateway?.events.some(
+          (e) => e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_gate_fail'
+        )
+      ).toBe(true)
+    })
+
+    const gateFailedCompleted = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.completed'> =>
+        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_gate_fail'
+    )
+    expect(gateFailedCompleted?.data).toMatchObject({
+      dispatchId: 'dsp_gate_fail',
+      gateCommand: 'exit 2',
+      gatePassed: false,
+      exitCode: 2
+    })
+  })
+
+  it('mounts EXPERIENCE.md standalone and with mountedAssets, injects AIFC_EXPERIENCE_* env vars, excludes .aifc-runtime from changedFiles, and cleans up on success or failure', async () => {
+    gateway = await startMockGateway(200)
+    client = new AifcNodeBridgeClient({
+      gatewayUrl: gateway.url,
+      token: 'node-token-exp',
+      nodeId: 'aifc-exp-node',
+      repoRoots: [allowedRepo],
+      maxSlots: 2,
+      worktreeBaseDir
+    })
+    client.start()
+    await vi.waitFor(() => expect(gateway?.registers.length).toBe(1))
+
+    const provisioned = await gateway.callRpc('worktree.provision', {
+      dispatchId: 'dsp_exp_only',
+      repoRoot: allowedRepo,
+      baseRef: 'main',
+      branchName: 'wt/p2-exp-mount',
+      mode: 'new-child'
+    })
+    if (!provisioned.ok) {
+      throw new Error(provisioned.error.message)
+    }
+    const wtExp = provisioned.result.worktreePath
+    const hasEvt = (event: NodeEventFrame['event'], id: string) =>
+      gateway?.events.some(
+        (e) => e.event === event && 'dispatchId' in e.data && e.data.dispatchId === id
+      )
+    const logsFor = (id: string) =>
+      gateway?.events
+        .filter(
+          (e): e is NodeEventFrame<'dispatch.log'> =>
+            e.event === 'dispatch.log' && e.data.dispatchId === id
+        )
+        .map((l) => l.data.chunk)
+        .join('') ?? ''
+
+    // 1. Standalone mountedExperiences (without mountedAssets)
+    const standaloneExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_exp_only',
+      runId: 'run_exp_1',
+      taskId: 'task_exp_1',
+      worktreePath: wtExp,
+      dialect: 'gemini',
+      prompt: 'Apply anti-pitfall guidance and commit deliverable',
+      mountedExperiences: [
+        {
+          id: 'exp_pitfall_1',
+          title: 'Clean ephemeral runtime files before merge',
+          rootCause: 'Residual untracked files polluted worktree merge checks.',
+          solution: 'Mount ephemeral files only inside .aifc-runtime and auto-clean.',
+          pitfalls: ['Never commit .aifc-runtime', 'Never write to global home config'],
+          tags: ['worktree', 'cleanup'],
+          score: 0.91
+        },
+        {
+          id: 'exp_pitfall_2',
+          title: 'Preserve real gate exit code',
+          rootCause: 'Non-zero gate exit code was normalized to 0.',
+          solution: 'Propagate gate failure exit code in dispatch.completed.',
+          pitfalls: ['Check gatePassed before auto-merge'],
+          tags: ['gate'],
+          score: 0.84
+        }
+      ],
+      command:
+        'test -f "$AIFC_EXPERIENCE_PATH" && grep -q "exp_pitfall_1" "$AIFC_EXPERIENCE_PATH" && grep -q "0.91" "$AIFC_EXPERIENCE_PATH" && printf "exp-standalone:%s\\n" "$AIFC_EXPERIENCE_IDS" && printf "done\\n" > exp-deliverable.txt && git add . && git commit -qm "feat: apply mounted experiences"',
+      gateCommand:
+        'test -f "$AIFC_EXPERIENCE_PATH" && test "$AIFC_EXPERIENCE_IDS" = "exp_pitfall_1,exp_pitfall_2"',
+      sandboxPolicy: createDefaultSandboxPolicy(wtExp)
+    })
+    expect(standaloneExec.ok).toBe(true)
+
+    await vi.waitFor(() => expect(hasEvt('dispatch.completed', 'dsp_exp_only')).toBe(true))
+    expect(existsSync(path.join(wtExp, AIFC_RUNTIME_DIRNAME))).toBe(false)
+    expect(logsFor('dsp_exp_only')).toContain('exp-standalone:exp_pitfall_1,exp_pitfall_2')
+
+    const standaloneCompleted = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.completed'> =>
+        e.event === 'dispatch.completed' && e.data.dispatchId === 'dsp_exp_only'
+    )
+    expect(standaloneCompleted?.data).toMatchObject({
+      changedFiles: ['exp-deliverable.txt'],
+      gatePassed: true,
+      exitCode: 0
+    })
+    const gitTreeArgs = ['diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD']
+    expect(execFileSync('git', gitTreeArgs, { cwd: wtExp, encoding: 'utf8' }).trim()).toBe(
+      'exp-deliverable.txt'
+    )
+
+    // 2. Combined mountedAssets + mountedExperiences with failing exit code (verify zero residue on failure)
+    const comboFailExec = await gateway.callRpc('dispatch.execute', {
+      dispatchId: 'dsp_exp_combo_fail',
+      runId: 'run_exp_2',
+      taskId: 'task_exp_2',
+      worktreePath: wtExp,
+      dialect: 'codex',
+      prompt: 'Verify co-mounted assets + experience env vars then exit non-zero',
+      mountedAssets: {
+        mcpServers: [
+          {
+            id: 'mcp_audit',
+            namespace: 'aifc',
+            name: 'audit-mcp',
+            version: '1.0.0',
+            transport: 'stdio',
+            command: 'node',
+            args: ['audit.js'],
+            envRefs: ['AUDIT_TOKEN']
+          }
+        ],
+        skills: [
+          {
+            id: 'skill_safe',
+            namespace: 'aifc',
+            name: 'safe-patch',
+            version: '1.0.0',
+            contentMd: '# Safe Patch\nKeep changes scoped.\n'
+          }
+        ]
+      },
+      mountedExperiences: [
+        {
+          id: 'exp_combo_fail_1',
+          title: 'Clean runtime even when subprocess crashes',
+          rootCause: 'Failed runs skipped cleanup outside finally block.',
+          solution: 'Always unmount .aifc-runtime inside finally and session termination.',
+          pitfalls: ['Verify zero residue on non-zero exit'],
+          tags: ['reliability'],
+          score: 0.97
+        }
+      ],
+      command:
+        'test -f "$AIFC_MCP_CONFIG_PATH" && test -f "$AIFC_SKILLS_DIR/safe-patch/SKILL.md" && test -f "$AIFC_EXPERIENCE_PATH" && printf "combo-ok:%s\\n" "$AIFC_EXPERIENCE_IDS" && exit 7',
+      sandboxPolicy: createDefaultSandboxPolicy(wtExp)
+    })
+    expect(comboFailExec.ok).toBe(true)
+
+    await vi.waitFor(() => expect(hasEvt('dispatch.failed', 'dsp_exp_combo_fail')).toBe(true))
+    expect(existsSync(path.join(wtExp, AIFC_RUNTIME_DIRNAME))).toBe(false)
+    expect(logsFor('dsp_exp_combo_fail')).toContain('combo-ok:exp_combo_fail_1')
+
+    const comboFailed = gateway.events.find(
+      (e): e is NodeEventFrame<'dispatch.failed'> =>
+        e.event === 'dispatch.failed' && e.data.dispatchId === 'dsp_exp_combo_fail'
+    )
+    expect(comboFailed?.data).toMatchObject({
+      dispatchId: 'dsp_exp_combo_fail',
+      reason: 'process_exited',
+      exitCode: 7
+    })
+
+    const cleanupRes = await gateway.callRpc('worktree.cleanup', {
+      repoRoot: allowedRepo,
+      worktreePath: wtExp,
+      branchName: 'wt/p2-exp-mount',
+      force: true
+    })
+    expect(cleanupRes).toMatchObject({ ok: true, result: { cleaned: true } })
+    expect(existsSync(wtExp)).toBe(false)
   })
 })

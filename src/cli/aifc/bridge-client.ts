@@ -2,65 +2,64 @@ import type { ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { hostname as osHostname } from 'node:os'
 import { WebSocket, type RawData } from 'ws'
+import * as mounter from './asset-mounter'
+import * as idle from './idle-sensor'
 import * as proto from './protocol'
-import * as sandbox from './sandbox'
+import { resolveCanonicalPath, resolveEffectiveSandboxBackend } from './sandbox'
 import * as wtOps from './worktree-ops'
 
 type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 type OptTimers = { reconnectInitialDelayMs?: number; reconnectMaxDelayMs?: number }
-type OptRuntime = { heartbeatIntervalMs?: number; onLog?: LogFn }
+type OptRuntime = { heartbeatIntervalMs?: number; idlePollIntervalMs?: number; onLog?: LogFn }
 type OptSb = { sandboxBackend?: 'seatbelt' | 'process-guarded'; worktreeBaseDir?: string }
 type OptAuth = { gatewayUrl: string; token: string; nodeId?: string; tenantId?: string }
 type OptHost = { hostname?: string; repoRoots: readonly string[]; cwd?: string; maxSlots?: number }
-export type AifcBridgeOptions = OptAuth & OptHost & OptSb & OptTimers & OptRuntime
+type OptIdleA = { idleThresholdSec?: number; activeWindow?: string; preemptOnUserActive?: boolean }
+type OptIdle = OptIdleA & { idleSensor?: idle.AifcIdleSensor }
+export type AifcBridgeOptions = OptAuth & OptHost & OptSb & OptTimers & OptRuntime & OptIdle
 
-type ActiveSession = {
-  id: string
-  child: ChildProcess | null
-  stop: 'cancelled' | 'timeout' | null
-}
-type ExecPlan = { wt: string; policy: proto.SandboxPolicy; sb: proto.SandboxBackend; cmd: string }
+type SessionStop = 'cancelled' | 'timeout' | 'preempted'
+type SessionHead = { id: string; wt: string; params: proto.DispatchExecuteParams }
+type SessionTail = { child: ChildProcess | null; stop: SessionStop | null }
+type ActiveSession = SessionHead & SessionTail & { priority: proto.DispatchPriority }
+type TimerHandle = ReturnType<typeof setTimeout>
+type ValidPlan = mounter.ValidDispatchPlan
+type FailTuple = [proto.DispatchFailureReason, string, proto.SandboxBackend, (number | null)?]
 
-const D_BASE: proto.AgentDialectId[] = ['gemini', 'codex', 'claude-code']
-const ALL_DIALECTS: proto.AgentDialectId[] = [...D_BASE, 'openclaw', 'deepseek-harness']
-const DEF_CMD = 'printf "%s\\n" "[orca-aifc] executed dispatch $AIFC_DISPATCH_ID ($AIFC_DIALECT)"'
+const DEF_CMD = 'printf "%s\\n" "[aifc-bridge] executed dispatch $AIFC_DISPATCH_ID ($AIFC_DIALECT)"'
 const isObj = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v))
-
-class BridgeRpcError extends Error {
-  readonly code: string
-  constructor(code: string, message: string) {
-    super(message)
-    this.code = code
-  }
-}
+const rpcErr = (code: string, msg: string) => new wtOps.WorktreeOperationError(code, msg)
 
 export class AifcNodeBridgeClient {
   readonly nodeId: string
   readonly hostname: string
   readonly maxSlots: number
   readonly repoRoots: string[]
-
+  readonly idleSensor: idle.AifcIdleSensor
   private readonly opts: AifcBridgeOptions
   private readonly defSb: 'seatbelt' | 'process-guarded'
   private readonly worktrees: wtOps.AifcWorktreeManager
   private ws: WebSocket | null = null
   private st = { stop: false, reg: false, tries: 0, hbMs: 30_000 }
-  private timers: { hb?: ReturnType<typeof setTimeout>; rc?: ReturnType<typeof setTimeout> } = {}
+  private timers: { hb?: TimerHandle; rc?: TimerHandle } = {}
   private readonly active = new Map<string, ActiveSession>()
   private readonly exited = new Map<string, proto.WorkerLivenessState>()
 
   constructor(opts: AifcBridgeOptions) {
     this.opts = opts
     this.hostname = opts.hostname ?? osHostname()
-    this.nodeId = opts.nodeId?.trim() || `orca-${this.hostname}`
+    this.nodeId = opts.nodeId?.trim() || `aifc-node-${this.hostname}`
     this.maxSlots = opts.maxSlots ?? 4
     this.repoRoots = wtOps.normalizeRepoWhitelist(opts.repoRoots, opts.cwd)
-    this.defSb = sandbox.resolveEffectiveSandboxBackend(opts.sandboxBackend ?? 'seatbelt')
+    this.defSb = resolveEffectiveSandboxBackend(opts.sandboxBackend ?? 'seatbelt')
     this.st.hbMs = opts.heartbeatIntervalMs ?? proto.NODE_HEARTBEAT_INTERVAL_MS
-    const base = opts.worktreeBaseDir
-    const wtCfg = { allowedRepoRoots: this.repoRoots, nodeId: this.nodeId, worktreeBaseDir: base }
-    this.worktrees = new wtOps.AifcWorktreeManager(wtCfg)
+    this.idleSensor = opts.idleSensor ?? new idle.AifcIdleSensor(opts)
+    const wtA = { allowedRepoRoots: this.repoRoots, nodeId: this.nodeId }
+    this.worktrees = new wtOps.AifcWorktreeManager({
+      ...wtA,
+      worktreeBaseDir: opts.worktreeBaseDir
+    })
   }
 
   start(): void {
@@ -72,27 +71,31 @@ export class AifcNodeBridgeClient {
     this.st = { ...this.st, stop: true, reg: false }
     clearTimeout(this.timers.hb)
     clearTimeout(this.timers.rc)
+    this.idleSensor.stopPreemptWatch()
     await Promise.all([...this.active.values()].map((s) => this.killSession(s, 'cancelled')))
     const socket = this.ws
     this.ws = null
     if (socket && socket.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => {
         socket.once('close', () => resolve())
-        socket.close(1000, 'orca_bridge_shutdown')
+        socket.close(1000, 'aifc_bridge_shutdown')
         setTimeout(() => (socket.terminate(), resolve()), 1_000).unref()
       })
     }
   }
 
-  private buildRegisterFrame(): proto.NodeRegisterFrame {
-    const sbs: proto.SandboxBackend[] =
-      this.defSb === 'seatbelt' ? ['seatbelt', 'process-guarded'] : ['process-guarded']
-    const cHead = { dialects: [...ALL_DIALECTS], supportsWorktree: true }
-    const capabilities = { ...cHead, sandboxBackends: sbs, maxConcurrentSlots: this.maxSlots }
-    const tenant = this.opts.tenantId ? { tenantId: this.opts.tenantId } : {}
-    const id = { token: this.opts.token, nodeId: this.nodeId, ...tenant }
-    const host = { hostType: 'orca' as const, hostname: this.hostname, repoRoots: this.repoRoots }
-    return { type: 'node.register', ...id, ...host, capabilities }
+  private idleCtx(): idle.IdleEvaluationContext {
+    return { activeSlots: this.active.size, maxSlots: this.maxSlots, draining: this.st.stop }
+  }
+
+  private async sendRegisterFrame(socket: WebSocket): Promise<void> {
+    const snap = await this.idleSensor.sample(this.idleCtx())
+    if (!this.st.stop && socket.readyState === WebSocket.OPEN) {
+      const a = { token: this.opts.token, nodeId: this.nodeId, tenantId: this.opts.tenantId }
+      const b = { hostname: this.hostname, repoRoots: this.repoRoots, maxSlots: this.maxSlots }
+      const reg = idle.buildNodeRegisterPayload({ ...a, ...b, defaultSb: this.defSb }, snap)
+      this.sendRaw(socket, reg)
+    }
   }
 
   private connect(): void {
@@ -105,7 +108,7 @@ export class AifcNodeBridgeClient {
     const regOnce = (): void => {
       if (!sent && socket.readyState === WebSocket.OPEN) {
         sent = true
-        this.sendRaw(socket, this.buildRegisterFrame())
+        void this.sendRegisterFrame(socket)
       }
     }
     socket.on('open', () => (this.opts.onLog?.('info', `Connected ${this.nodeId}`), regOnce()))
@@ -127,34 +130,62 @@ export class AifcNodeBridgeClient {
 
   private scheduleHeartbeat(): void {
     clearTimeout(this.timers.hb)
-    if (this.st.stop || !this.st.reg) {
+    if (!this.st.stop && this.st.reg) {
+      this.timers.hb = setTimeout(() => void this.emitHeartbeat(), this.st.hbMs)
+    }
+  }
+
+  private async emitHeartbeat(): Promise<void> {
+    if (this.st.stop || !this.st.reg || this.ws?.readyState !== WebSocket.OPEN) {
       return
     }
-    this.timers.hb = setTimeout(() => {
-      if (!this.st.stop && this.st.reg && this.ws?.readyState === WebSocket.OPEN) {
-        const n = this.active.size
-        const slots = { nodeId: this.nodeId, activeSlots: n, maxSlots: this.maxSlots }
-        const status: proto.NodeActiveStatus = n > 0 ? 'busy' : 'idle'
-        this.sendRaw(this.ws, { type: 'node.heartbeat', ...slots, status, timestamp: Date.now() })
-        this.scheduleHeartbeat()
+    const snap = await this.idleSensor.sample(this.idleCtx())
+    await this.preemptIdleSessions(snap)
+    if (!this.st.stop && this.st.reg && this.ws?.readyState === WebSocket.OPEN) {
+      const hb = idle.buildNodeHeartbeatPayload(this.nodeId, this.active.size, this.maxSlots, snap)
+      this.sendRaw(this.ws, hb)
+      this.scheduleHeartbeat()
+    }
+  }
+
+  private syncPreemptWatch(): void {
+    const shouldWatch = () =>
+      !this.st.stop && [...this.active.values()].some((s) => s.priority === 'idle' && !s.stop)
+    const pollIntervalMs = this.opts.idlePollIntervalMs ?? 2_000
+    const getContext = () => this.idleCtx()
+    const onSnapshot = (snap: idle.IdleSensorSnapshot) => this.preemptIdleSessions(snap)
+    this.idleSensor.syncPreemptWatch({ pollIntervalMs, shouldWatch, getContext, onSnapshot })
+  }
+
+  private async preemptIdleSessions(snap: idle.IdleSensorSnapshot): Promise<void> {
+    if (!snap.shouldPreemptIdleTasks) {
+      return
+    }
+    for (const s of this.active.values()) {
+      if (s.priority === 'idle' && s.stop === null) {
+        this.idleSensor.recordPreemption()
+        await this.killSession(s, 'preempted')
+        const p = s.params
+        const ids = { dispatchId: p.dispatchId, runId: p.runId, taskId: p.taskId }
+        const reason = 'user_active' as const
+        const meta = { nodeId: this.nodeId, reason, hidIdleSec: snap.telemetry.hidIdleSec }
+        this.sendEvt('node.preempted', { ...ids, ...meta, ts: Date.now() })
       }
-    }, this.st.hbMs)
+    }
   }
 
   private onMessage(socket: WebSocket, raw: RawData, regOnce: () => void): void {
-    let f: unknown
+    let f: unknown = null
     try {
       f = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'))
-    } catch {
-      return
-    }
+    } catch {}
     if (!isObj(f)) {
       return
     }
     if (f.type === 'event' && (f.event === 'node.bridge.ready' || f.event === 'inbound.ready')) {
-      const d = isObj(f.data) ? f.data : null
-      if (d && typeof d.heartbeatIntervalMs === 'number' && d.heartbeatIntervalMs > 0) {
-        this.st.hbMs = d.heartbeatIntervalMs
+      const hb = isObj(f.data) ? f.data.heartbeatIntervalMs : 0
+      if (typeof hb === 'number' && hb > 0) {
+        this.st.hbMs = hb
       }
       regOnce()
     } else if (proto.isNodeRegisterOkFrame(f)) {
@@ -173,8 +204,7 @@ export class AifcNodeBridgeClient {
       const result = await this.dispatchRpc(req)
       this.sendRaw(socket, { type: 'res', id: req.id, ok: true, result })
     } catch (err) {
-      const known = err instanceof BridgeRpcError || err instanceof wtOps.WorktreeOperationError
-      const code = known ? err.code : 'INTERNAL_ERROR'
+      const code = err instanceof wtOps.WorktreeOperationError ? err.code : 'INTERNAL_ERROR'
       const message = err instanceof Error ? err.message : String(err)
       this.sendRaw(socket, { type: 'res', id: req.id, ok: false, error: { code, message } })
     }
@@ -188,133 +218,104 @@ export class AifcNodeBridgeClient {
         return this.startDispatch(req.params)
       case 'dispatch.cancel': {
         const s = this.active.get(req.params.dispatchId)
-        if (s) {
-          await this.killSession(s, 'cancelled')
-        }
-        return { cancelled: Boolean(s) }
+        const ok = Boolean(s && (await this.killSession(s, 'cancelled'), true))
+        return { cancelled: ok }
       }
       case 'dispatch.probe': {
         const child = this.active.get(req.params.dispatchId)?.child ?? null
         const fb = this.exited.get(req.params.dispatchId) ?? 'confirmed_exited'
         return { liveness: wtOps.isWorktreeProcessAlive(child) ? 'verified_alive' : fb }
       }
-      case 'worktree.cleanup':
+      case 'worktree.merge':
+        return this.worktrees.merge(req.params)
+      case 'worktree.cleanup': {
+        const wt = resolveCanonicalPath(req.params.worktreePath)
+        const onWt = [...this.active.values()].filter((s) => s.wt === wt)
+        await Promise.all(onWt.map((s) => this.killSession(s, 'cancelled')))
         return this.worktrees.cleanup(req.params)
+      }
     }
   }
 
   private startDispatch(p: proto.DispatchExecuteParams): proto.DispatchExecuteResult {
-    if (this.st.stop) {
-      throw new BridgeRpcError('NODE_DRAINING', 'Node is shutting down')
+    const id = p.dispatchId
+    const preErr: [string, string] | false =
+      (this.st.stop && ['NODE_DRAINING', 'Node is shutting down']) ||
+      (this.active.has(id) && ['DUPLICATE_DISPATCH', `Dispatch already running: ${id}`]) ||
+      (this.active.size >= this.maxSlots && ['MAX_SLOTS_EXCEEDED', `Max slots (${this.maxSlots})`])
+    if (preErr) {
+      throw rpcErr(preErr[0], preErr[1])
     }
-    if (this.active.has(p.dispatchId)) {
-      throw new BridgeRpcError('DUPLICATE_DISPATCH', `Dispatch already running: ${p.dispatchId}`)
+    const envCmd = process.env.AIFC_AGENT_COMMAND || DEF_CMD
+    const auth = (wt: string) => this.worktrees.isAuthorizedWorktreeOrRepo(wt)
+    const plan = mounter.prepareDispatchExecutionPlan(p, this.defSb, auth, envCmd)
+    if (!plan.ok) {
+      this.emitFail(p, ['sandbox_blocked', plan.detail, plan.sb])
+      throw rpcErr('SANDBOX_BLOCKED', plan.detail)
     }
-    if (this.active.size >= this.maxSlots) {
-      throw new BridgeRpcError('MAX_SLOTS_EXCEEDED', `Max slots reached (${this.maxSlots})`)
-    }
-    const reqSb = p.sandboxPolicy?.backend
-    const rawSb = proto.isSandboxBackend(reqSb) ? reqSb : this.defSb
-    const backend: proto.SandboxBackend =
-      this.defSb === 'process-guarded' ? 'process-guarded' : rawSb
-    const wt = sandbox.resolveCanonicalPath(p.worktreePath)
-    const policy = proto.createDefaultSandboxPolicy(wt, { ...p.sandboxPolicy, backend })
-    const sb = sandbox.resolveEffectiveSandboxBackend(policy.backend)
-    const block = (detail: string): never => {
-      this.emitFail(p, ['sandbox_blocked', detail, sb])
-      throw new BridgeRpcError('SANDBOX_BLOCKED', detail)
-    }
-    if (!this.worktrees.isAuthorizedWorktreeOrRepo(wt)) {
-      block(`Unauthorized worktreePath outside whitelist: ${p.worktreePath}`)
-    }
-    const hasCmd = typeof p.command === 'string'
-    const mainChk = sandbox.validateCommandPolicy(hasCmd ? (p.command ?? '') : p.prompt, wt, policy)
-    if (!mainChk.allowed) {
-      block(mainChk.reason)
-    }
-    if (p.gateCommand) {
-      const gateChk = sandbox.validateCommandPolicy(p.gateCommand, wt, policy)
-      if (!gateChk.allowed) {
-        block(gateChk.reason)
-      }
-    }
-    const cmd = hasCmd ? (p.command ?? '') : process.env.ORCA_AIFC_AGENT_COMMAND || DEF_CMD
-    const s: ActiveSession = { id: p.dispatchId, child: null, stop: null }
+    const head = { id: p.dispatchId, wt: plan.wt, params: p }
+    const s: ActiveSession = { ...head, priority: p.priority ?? 'normal', child: null, stop: null }
     this.active.set(p.dispatchId, s)
-    void this.runSession(s, p, { wt, policy, sb, cmd })
+    this.syncPreemptWatch()
+    void this.runSession(s, p, plan)
     return { accepted: true, sessionId: `ses_${randomUUID()}` }
   }
 
-  private async runSession(s: ActiveSession, p: proto.DispatchExecuteParams, pl: ExecPlan) {
-    const ids = { dispatchId: p.dispatchId, runId: p.runId, taskId: p.taskId }
-    const e1 = { ORCA_BACKGROUND_LAUNCH: '1', AIFC_DISPATCH_ID: p.dispatchId, AIFC_RUN_ID: p.runId }
-    const e2 = { AIFC_TASK_ID: p.taskId, AIFC_DIALECT: p.dialect, AIFC_PROMPT: p.prompt }
-    const env: NodeJS.ProcessEnv = { ...process.env, ...e1, ...e2 }
-    let seq = 0
-    const logHead = { ...ids, nodeId: this.nodeId }
-    const onChunk = (stream: proto.DispatchLogStream, chunk: string): void =>
-      this.sendEvt('dispatch.log', { ...logHead, stream, chunk, seq: ++seq, ts: Date.now() })
-    const maxMs = pl.policy.maxExecutionMs > 0 ? pl.policy.maxExecutionMs : 900_000
-    const timer = setTimeout(() => void this.killSession(s, 'timeout'), maxMs)
-    timer.unref()
-    const setC = (c: ChildProcess): void => {
-      s.child = c
-    }
-    const step = (c: string) =>
-      wtOps.execWorktreeSandboxedStep(c, pl.wt, pl.policy, env, setC, onChunk)
+  private async runSession(s: ActiveSession, p: proto.DispatchExecuteParams, pl: ValidPlan) {
+    const onChild = (c: ChildProcess): void => void (s.child = c)
+    const onLog = (d: proto.DispatchLogEventData): void => this.sendEvt('dispatch.log', d)
+    const onTimeout = (): void => void this.killSession(s, 'timeout')
+    const isStopped = (): boolean => s.stop !== null
+    const base = { params: p, plan: pl, nodeId: this.nodeId, onChild, onLog, onTimeout, isStopped }
     try {
-      const m = await step(pl.cmd)
+      const out = await mounter.runMountedDispatchSteps(base)
+      if (s.stop === 'preempted') {
+        return
+      }
+      const m = out.main
       if (s.stop) {
-        const msg = s.stop === 'cancelled' ? 'Cancelled by gateway' : `Timed out (${maxMs}ms)`
+        const msg = s.stop === 'cancelled' ? 'Cancelled by gateway' : `Timed out (${out.maxMs}ms)`
         this.emitFail(p, [s.stop, msg, pl.sb, m.code])
       } else if (m.err || m.code !== 0) {
-        const msg = m.err || m.stderr || `Exit ${m.code}`
-        this.emitFail(p, ['process_exited', msg, pl.sb, m.code ?? 1])
+        const detail = m.err || m.stderr || `Exit ${m.code}`
+        this.emitFail(p, ['process_exited', detail, pl.sb, m.code ?? 1])
       } else {
-        const gatePassed = p.gateCommand ? (await step(p.gateCommand)).code === 0 : true
         const baseSha = this.worktrees.getManagedRecord(pl.wt)?.baseHeadSha
         const git = await wtOps.collectWorktreeGitState(pl.wt, baseSha)
+        const ids = { dispatchId: p.dispatchId, runId: p.runId, taskId: p.taskId }
+        const { gatePassed, exitCode } = out
         const g1 = { commitSha: git.commitSha, changedFiles: git.changedFiles, gatePassed }
-        const g2 = { gateCommand: p.gateCommand ?? pl.cmd, sandboxBackend: pl.sb, exitCode: 0 }
+        const g2 = { gateCommand: p.gateCommand ?? pl.cmd, sandboxBackend: pl.sb, exitCode }
         const summary = `Completed ${p.dispatchId} (${git.changedFiles.length} changed file(s))`
         this.sendEvt('dispatch.completed', { ...ids, ...g1, ...g2, summary })
       }
     } finally {
-      clearTimeout(timer)
       this.active.delete(p.dispatchId)
       this.exited.set(p.dispatchId, 'confirmed_exited')
+      this.syncPreemptWatch()
     }
   }
 
-  private async killSession(s: ActiveSession, reason: 'cancelled' | 'timeout'): Promise<void> {
+  private async killSession(s: ActiveSession, reason: SessionStop): Promise<void> {
     s.stop ??= reason
     this.active.delete(s.id)
     this.exited.set(s.id, 'confirmed_exited')
     await wtOps.terminateWorktreeProcess(s.child)
+    mounter.unmountDispatchAssets(s.wt)
   }
 
-  private emitFail(
-    p: proto.DispatchExecuteParams,
-    [reason, detail, sb, c]: [
-      proto.DispatchFailureReason,
-      string,
-      proto.SandboxBackend,
-      (number | null)?
-    ]
-  ): void {
+  private emitFail(p: proto.DispatchExecuteParams, [reason, detail, sb, c]: FailTuple): void {
     const ids = { dispatchId: p.dispatchId, runId: p.runId, taskId: p.taskId }
     const exit = typeof c === 'number' ? { exitCode: c } : {}
     this.sendEvt('dispatch.failed', { ...ids, reason, detail, ...exit, sandboxBackend: sb })
   }
 
   private sendEvt<E extends proto.NodeEventName>(event: E, data: proto.NodeEventDataMap[E]): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.sendRaw(this.ws, { type: 'event', event, data })
-    }
+    this.sendRaw(this.ws, { type: 'event', event, data })
   }
 
-  private sendRaw(socket: WebSocket, frame: unknown): void {
-    if (socket.readyState === WebSocket.OPEN) {
+  private sendRaw(socket: WebSocket | null, frame: unknown): void {
+    if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify(frame))
     }
   }
