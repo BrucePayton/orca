@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,9 @@ const dir = process.env.ORCA_MOBILE_DIR || join(homedir(), '.orca-mobile')
 const file = join(dir, 'relay.json')
 const [, , action, sshHost, origin] = process.argv
 const awakeFile = join(dir, 'keep-awake')
+const lidFile = join(dir, 'keep-lid-awake')
+const helper = join(dir, 'orca-mobile-power')
+const request = '/private/var/db/local.orca.mobile-power/request'
 const route = /^[a-f0-9]{48}$/
 function validate(config) {
   if (
@@ -93,38 +96,93 @@ function forward(socket) {
   socket.pipe(local).pipe(socket)
 }
 
+function requestLid(active) {
+  if (!existsSync(request)) return
+  const stamp = active ? new Date() : new Date(0)
+  try {
+    utimesSync(request, stamp, stamp)
+  } catch {
+    // A missing or unwritable heartbeat expires automatically.
+  }
+}
+
 function manageIdleSleep(signal) {
   if (process.platform !== 'darwin') return
   let assertion
   function refresh() {
+    const lid = existsSync(lidFile)
+    const idle = existsSync(awakeFile)
+    let safe = false
     try {
-      if (existsSync(awakeFile) && runtimePort()) {
-        if (assertion) return
-        assertion = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], {
-          stdio: 'ignore'
-        })
-        assertion.on('error', (error) => console.error('Cannot prevent idle sleep:', error.message))
-        assertion.once('close', () => {
-          assertion = undefined
-        })
-        return
+      if ((idle || lid) && runtimePort()) {
+        safe = spawnSync(helper, ['probe'], { stdio: 'ignore', timeout: 3000 }).status === 0
       }
     } catch {
       // The runtime's metadata disappears when Orca quits.
     }
-    assertion?.kill()
+    requestLid(lid && safe)
+    if (!safe || !idle) {
+      assertion?.kill()
+    } else if (!assertion) {
+      assertion = spawn('/usr/bin/caffeinate', ['-i', '-w', String(process.pid)], {
+        stdio: 'ignore'
+      })
+      assertion.on('error', (error) => console.error('Cannot prevent idle sleep:', error.message))
+      assertion.once('close', () => {
+        assertion = undefined
+      })
+    }
   }
   refresh()
-  const timer = setInterval(refresh, 10000)
+  const timer = setInterval(refresh, 5000)
   timer.unref()
   signal.addEventListener(
     'abort',
     () => {
       clearInterval(timer)
+      requestLid(false)
       assertion?.kill()
     },
     { once: true }
   )
+}
+
+function lidControl() {
+  if (process.platform !== 'darwin') throw new Error('Lid control requires macOS.')
+  if (action === 'power-status') {
+    console.log(
+      'idle=%s lid=%s installed=%s',
+      existsSync(awakeFile),
+      existsSync(lidFile),
+      existsSync(request)
+    )
+    for (const command of ['probe', 'status']) {
+      const result = spawnSync(helper, [command], { stdio: 'inherit' })
+      if (result.error) throw result.error
+    }
+    return
+  }
+  if (action === 'lid-off') {
+    rmSync(lidFile, { force: true })
+    requestLid(false)
+    console.log('Closed-lid mode off. The separate idle setting is unchanged.')
+    return
+  }
+  if (!existsSync(request)) {
+    console.log(
+      'Installing the macOS power helper. It changes system sleep while closed-lid mode is active.'
+    )
+    const install = spawnSync(
+      '/usr/bin/sudo',
+      ['/bin/bash', join(dir, 'power-admin.sh'), 'install'],
+      { stdio: 'inherit' }
+    )
+    if (install.status !== 0)
+      throw new Error('Administrator approval is required for closed-lid mode.')
+  }
+  if (!existsSync(lidFile)) utimesSync(request, new Date(0), new Date(0))
+  writeFileSync(lidFile, '', { mode: 0o600 })
+  console.log('Closed-lid mode requested. Check power-status before closing the lid.')
 }
 
 async function tunnel(alias) {
@@ -188,9 +246,13 @@ async function tunnel(alias) {
   }
 }
 
+if (['lid-on', 'lid-off', 'power-status'].includes(action)) {
+  lidControl()
+  process.exit(0)
+}
 if (!['init', 'render', 'start', 'check', 'pair', 'awake-on', 'awake-off'].includes(action)) {
   throw new Error(
-    'Use init <ssh-alias> <origin>, render, start, check, pair, awake-on or awake-off.'
+    'Use init <ssh-alias> <origin>, render, start, check, pair, awake-on, awake-off, lid-on, lid-off or power-status.'
   )
 }
 if (action === 'init') init()

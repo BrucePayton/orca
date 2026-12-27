@@ -553,6 +553,15 @@ module.exports = {
     if (context.electronPlatformName !== 'win32') {
       ensureProviderExec(context.electronPlatformName, context.arch)
     }
+    if (context.electronPlatformName === 'darwin') {
+      const arch = normalizeElectronArchitecture(context.arch)
+      const root = join(__dirname, '..')
+      execFileSync('/bin/bash', [
+        join(root, 'cloud/self-hosted/build-power-mac.sh'),
+        arch,
+        join(root, 'out', 'mobile-power', arch, 'orca-mobile-power')
+      ])
+    }
     return Promise.all([
       import('./scripts/native-build/build-journal-file-lock.mjs').then(
         ({ buildJournalFileLock }) => {
@@ -927,6 +936,11 @@ module.exports = {
         'orca-process-query',
         context.packager
       )
+      await signMacStandaloneHelper(
+        join(resourcesDir, '..', 'MacOS', 'orca-mobile-power'),
+        'orca-mobile-power',
+        context.packager
+      )
       await packageMacTerminalHost(join(resourcesDir, '..', '..'), context)
     }
     verifyPackagedRustTerminalHostBoots(resourcesDir, {
@@ -1041,7 +1055,7 @@ module.exports = {
       '/Contents/Resources/Orca Menu Bar\\.app(?:/|$)',
       // afterPack signs these with their own entitlements; osx-sign would replace them with entitlementsInherit (#27320).
       '/Contents/Resources/Orca Computer Use\\.app(?:/|$)',
-      '/Contents/MacOS/orca-(notification-status|keyboard-layout|process-footprint|socket-owner|provider-exec|process-query)$',
+      '/Contents/MacOS/orca-(notification-status|keyboard-layout|process-footprint|socket-owner|provider-exec|process-query|mobile-power)$',
       ...macTerminalHostSignIgnore
     ],
     extendInfo: macUsageDescriptions,
@@ -1056,7 +1070,14 @@ module.exports = {
       {
         from: 'cloud/self-hosted',
         to: 'self-hosted',
-        filter: ['mobile.mjs', 'nginx.conf', 'install-mac.sh', 'install.sh', 'README.md']
+        filter: [
+          'mobile.mjs',
+          'nginx.conf',
+          'install-mac.sh',
+          'power-admin.sh',
+          'install.sh',
+          'README.md'
+        ]
       },
       ...createPlatformRustHelperResources('darwin'),
       ...createPackagedRuntimeNodeModuleResources('darwin'),
@@ -1091,6 +1112,10 @@ module.exports = {
       {
         from: 'native/process-footprint-macos/.build/release/orca-process-footprint',
         to: 'MacOS/orca-process-footprint'
+      },
+      {
+        from: 'out/mobile-power/${arch}/orca-mobile-power',
+        to: 'MacOS/orca-mobile-power'
       },
       {
         from: 'native/socket-owner-macos/.build/release/orca-socket-owner',
