@@ -71,6 +71,9 @@ export function classifyMainBuildModule(
   const normalizedId = normalizeModulePath(id)
   if (
     sets.workerCoreIds.has(id) ||
+    // The Warp parser only needs these color helpers from the daemon and scanner graph.
+    normalizedId.endsWith('/src/shared/terminal-themes/terminal-custom-themes.ts') ||
+    normalizedId.endsWith('/src/shared/color/color-validation.ts') ||
     normalizedId.endsWith('/src/main/diagnostics/main-blocking-call-slot.ts') ||
     normalizedId.endsWith('/src/main/diagnostics/main-sync-calls.ts') ||
     normalizedId.endsWith('/src/shared/remote-runtime/wsl-hosts/wsl-host-internal-gate.ts')
@@ -79,6 +82,7 @@ export function classifyMainBuildModule(
   }
   if (
     normalizedId.includes('/node_modules/zod/') ||
+    normalizedId.endsWith('/src/shared/remote-runtime/host-status/runtime-host-descriptor.ts') ||
     normalizedId.endsWith('/src/shared/schema/lazy-zod-schema.ts')
   ) {
     return `${UNPACKED_CHUNK_PREFIX}zod`
@@ -131,6 +135,13 @@ export function classifyMainBuildModule(
     (sets.backendStaticIds.has(id) && sets.zodFreeWorkerIds.has(id))
   ) {
     return `${UNPACKED_CHUNK_PREFIX}daemon-zodfree-shared`
+  }
+  // Journal startup reads browser metadata and pairing addresses without loading CLI process probes.
+  if (
+    normalizedId.endsWith('/src/shared/browser/navigation/browser-url.ts') ||
+    normalizedId.endsWith('/src/shared/network/private-ipv6-address.ts')
+  ) {
+    return `${UNPACKED_CHUNK_PREFIX}worker-shared`
   }
   if (sets.zodFreeWorkerIds.has(id) && (sets.cliIds.has(id) || sets.unpackedWorkerIds.has(id))) {
     return `${UNPACKED_CHUNK_PREFIX}worker-zodfree`
