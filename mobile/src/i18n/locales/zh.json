@@ -10230,6 +10230,7 @@
     }
   },
   "macPermissions": {
+    "host": "Mac",
     "appData": "访问其他 App 的数据",
     "allFiles": "完全磁盘访问权限",
     "desktop": "访问“桌面”文件夹",

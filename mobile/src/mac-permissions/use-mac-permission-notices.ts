@@ -7,6 +7,18 @@ import { isMobileMethodUnavailableError } from '../transport/rpc/mobile-method-u
 import { RpcRefusedError } from '../transport/rpc/rpc-refused-error'
 import { watchMacPermissions } from './mac-permission-rpc'
 
+function scheduleRetry(signal: AbortSignal, retry: () => void) {
+  if (signal.aborted) {
+    return
+  }
+  const cancel = () => clearTimeout(timer)
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', cancel)
+    retry()
+  }, 10_000)
+  signal.addEventListener('abort', cancel, { once: true })
+}
+
 export function useMacPermissionNotices(client: BridgeRpcClient) {
   const [notices, setNotices] = useState<MacPermissionNotice[]>([])
   const [viewing, setViewing] = useState<string | null>(null)
@@ -19,10 +31,8 @@ export function useMacPermissionNotices(client: BridgeRpcClient) {
       return
     }
     let controller: AbortController | undefined
-    let timer: ReturnType<typeof setTimeout> | undefined
     const start = () => {
       controller?.abort()
-      clearTimeout(timer)
       setViewing(null)
       setNotices([])
       if (document.hidden) {
@@ -57,7 +67,7 @@ export function useMacPermissionNotices(client: BridgeRpcClient) {
         }
         setViewing(null)
         setNotices([])
-        timer = setTimeout(() => void poll(), 10_000)
+        scheduleRetry(signal, () => void poll())
       }
       void poll()
     }
@@ -68,7 +78,6 @@ export function useMacPermissionNotices(client: BridgeRpcClient) {
       document.removeEventListener('visibilitychange', start)
       inactive()
       controller?.abort()
-      clearTimeout(timer)
       setViewing(null)
       setNotices([])
     }

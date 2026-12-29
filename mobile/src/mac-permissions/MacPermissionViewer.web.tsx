@@ -151,7 +151,7 @@ export default function MacPermissionViewer({ client, noticeId, detail, onClose 
           <ShieldCheck size={22} color={colors.textPrimary} />
           <View style={styles.labels}>
             <Text style={styles.title} numberOfLines={1}>
-              {host?.name || 'Mac'}
+              {host?.name || t('macPermissions.host', 'Mac')}
             </Text>
             <Text style={styles.caption} numberOfLines={1}>
               {detail}
