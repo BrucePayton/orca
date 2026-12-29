@@ -14,7 +14,11 @@ import type {
 import type { OrcaRuntimeService } from '../../../../../../orca-runtime'
 import { resolveDispatchCreator } from '../../../runs/dispatch-creator'
 import { createBoundRun } from '../../../runs/runs'
-import { ROOT_DISPATCH_DEPTH } from '../../../../../../../../shared/orchestration/workers/nested-worker-depth'
+import {
+  ROOT_DISPATCH_DEPTH,
+  NESTED_WORKER_DEPTH_EXCEEDED_CODE,
+  nestedWorkerDepthExceededMessage
+} from '../../../../../../../../shared/orchestration/workers/nested-worker-depth'
 import { readCustodyCohort } from '../../../../../../orchestration/db/worker-terminal/worker-terminal-transfer'
 import { createHelperStartScope } from './helper-start-scope'
 import { requireOrchestrationAdmission } from '../../../../../../orchestration/addressing/orchestration-admission'
@@ -95,10 +99,17 @@ export function assertHelperStartScope(
   creator: DispatchContextRow,
   args: {
     task: TaskRow | undefined
-    params: { on?: string; terminal?: string }
+    params: { on?: string; terminal?: string; routedRole?: string }
     followUp?: Pick<WorkerFollowUp, 'of' | 'addressed' | 'custodian'>
   }
 ): void {
+  if (args.params.routedRole && creator.depth >= 2) {
+    throw new OrchestrationError(
+      NESTED_WORKER_DEPTH_EXCEEDED_CODE,
+      nestedWorkerDepthExceededMessage(creator.depth + 1, 2),
+      { effectsApplied: false }
+    )
+  }
   requireOrchestrationAdmission(
     createHelperStartScope(
       {

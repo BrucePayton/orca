@@ -31,6 +31,7 @@ import { withResolvedNextCommands } from '../recovery/orchestration-mutation-rec
 import { readTextOrFileFlag } from '../../arguments/command-body-input'
 import { resolveRecipientReference } from '../../tab-reference/copied-tab-reference'
 import { refuseAgentServerRoute } from '../identity/agent-server-route'
+import { planWorker } from './worker-route'
 import { readWorkerStartWakeNote } from './worker-start-wake-note'
 
 export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler> = {
@@ -41,10 +42,36 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
     const wakeNote = await readWorkerStartWakeNote(client)
     await refuseAgentServerRoute('worker-start', ctx)
     const terminalFlag = getPresentStringFlag(flags, 'terminal')
-    const model = getOptionalStringFlag(flags, 'model')
-    const effort = getOptionalStringFlag(flags, 'effort')
+    const task = getPresentNonBlankStringFlag(flags, 'task')
+    const spec = await readTextOrFileFlag(flags, cwd, 'spec', false)
+    const taskTitle = getOptionalStringFlag(flags, 'task-title')
+    const route =
+      flags.has('role') || flags.has('dry-run') || flags.has('context-tokens')
+        ? await planWorker(ctx, task, spec, taskTitle)
+        : undefined
+    if (route && flags.has('dry-run')) {
+      printResult(route, json, (value) =>
+        [
+          `${value.role} → ${value.agent} / ${value.model} / ${value.effort ?? 'default'}`,
+          ...value.candidates.map(
+            (c) =>
+              `${c.agent} used=${c.usedPercent === null ? 'unknown' : `${c.usedPercent}%`} working=${c.working} ${c.reasons.join(', ')}`
+          ),
+          ...value.advice
+        ].join('\n')
+      )
+      return
+    }
+    const model = route?.result.model ?? getOptionalStringFlag(flags, 'model')
+    const effort = route?.result.effort ?? getOptionalStringFlag(flags, 'effort')
     if (model || effort) {
       const status = await client.call<RuntimeStatus>('status.get')
+      if (route && route._meta.runtimeId !== status._meta.runtimeId) {
+        throw new RuntimeClientError(
+          'runtime_unavailable',
+          'Runtime changed after model selection.'
+        )
+      }
       if (
         !status.result.capabilities?.includes(
           ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY
@@ -56,9 +83,6 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
         )
       }
     }
-    const task = getPresentNonBlankStringFlag(flags, 'task')
-    const spec = await readTextOrFileFlag(flags, cwd, 'spec', false)
-    const taskTitle = getOptionalStringFlag(flags, 'task-title')
     const deps = getPresentNonBlankStringFlag(flags, 'deps')
     // An empty --parent must fail: a dropped parent silently starts a root worker.
     const parent = getPresentStringFlag(flags, 'parent')
@@ -90,7 +114,8 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
       displayName: getOptionalStringFlag(flags, 'display-name'),
       comment: getOptionalStringFlag(flags, 'comment'),
       setup: getOptionalStringFlag(flags, 'setup'),
-      agent: getOptionalStringFlag(flags, 'agent'),
+      ...(route ? { routedRole: route.result.role } : {}),
+      agent: route?.result.agent ?? getOptionalStringFlag(flags, 'agent'),
       model,
       effort,
       terminal,
@@ -134,6 +159,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
       ...result,
       result: {
         ...withResolvedNextCommands(result.result),
+        ...(route ? { route: route.result } : {}),
         ...(keepOpenState === 'retained' ? { keptOpen: true as const } : {})
       }
     }

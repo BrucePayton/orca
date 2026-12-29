@@ -267,9 +267,15 @@ async function listAllAgentModels(ctx: HandlerContext): Promise<void> {
   printResult({ ...(workspace ?? installed), result: entries }, json, formatAllAgentModels)
 }
 
+export async function readLaunchModels(ctx: HandlerContext, agent: TuiAgent) {
+  const { method, params, runtimeId } = await modelCatalogRequest(ctx, agent)
+  const response = await readModelCatalogResponse(ctx.client, method, params, runtimeId)
+  return { ...response, result: listedCatalog(agent, response.result) }
+}
+
 export const AGENT_MODEL_HANDLERS: Record<string, CommandHandler> = {
   'agent models': async (ctx) => {
-    const { flags, client, json } = ctx
+    const { flags, json } = ctx
     try {
       if (!flags.has('agent')) {
         await listAllAgentModels(ctx)
@@ -288,10 +294,7 @@ export const AGENT_MODEL_HANDLERS: Record<string, CommandHandler> = {
           `The host model catalog does not support discovery for ${agent}.`
         )
       }
-      const { method, params, runtimeId } = await modelCatalogRequest(ctx, agent)
-      const response = await readModelCatalogResponse(client, method, params, runtimeId)
-      const result = listedCatalog(agent, response.result)
-      printResult({ ...response, result }, json, ({ models }) =>
+      printResult(await readLaunchModels(ctx, agent), json, ({ models }) =>
         models.map(formatModelRow).join('\n')
       )
     } catch (error) {

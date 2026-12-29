@@ -19,6 +19,7 @@ import { RuntimeClientError } from '../../runtime/connection/types'
 import { callOrchestrationMutation } from '../recovery/mutation-request'
 import { resolveOrchestrationTerminalHandle } from '../identity/terminal-identity'
 import { formatWorkerRelease, type WorkerReleaseReceipt } from './worker-output'
+import { workerUsageReport } from './worker-usage'
 import { formatWorkerListScope, resolveWorkerListRunScope } from './worker-list-run-scope'
 
 type WorkerApprovalAnswerView = {
@@ -185,6 +186,34 @@ export const ORCHESTRATION_WORKER_TERMINAL_HANDLERS: Record<string, CommandHandl
         'incompatible_runtime',
         'The connected Orca runtime did not prove support for the requested worker-list flags, so no inventory was printed. Update the connected Orca runtime and retry.'
       )
+    }
+    if (flags.has('report')) {
+      if (getRequiredStringFlag(flags, 'report') !== 'usage') {
+        throw new RuntimeClientError('invalid_argument', 'Expected --report usage.')
+      }
+      const report = await workerUsageReport(client, result.result.workers)
+      const { page, warnings, partialHostErrors } = result.result
+      printResult(
+        { ...result, result: { ...report, scope, page, warnings, partialHostErrors } },
+        json,
+        (value) =>
+          [
+            formatWorkerListScope(scope),
+            'Agent/model | dispatches | succeeded/failed | success | mean ms | observed tokens (measured dispatches)',
+            ...value.summary.map((g) =>
+              [
+                `${g.agent}/${g.model ?? '?'}`,
+                g.dispatches,
+                `${g.succeeded}/${g.failed}`,
+                g.successPercent === null ? '?' : `${g.successPercent}%`,
+                g.meanDurationMs ?? '?',
+                `${g.observedTokens ?? '?'} (${g.measured})`
+              ].join(' | ')
+            ),
+            ...(page?.nextCursor ? [`Next cursor ${page.nextCursor}`] : [])
+          ].join('\n')
+      )
+      return
     }
     if (!flags.has('full')) {
       printOrchestrationResult(

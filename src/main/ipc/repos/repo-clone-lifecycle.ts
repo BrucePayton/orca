@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import type { BrowserWindow } from 'electron'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
 import { randomUUID } from 'node:crypto'
@@ -253,7 +254,7 @@ export function registerRepoCloneHandlers(
               projectHostSetupMethod: 'cloned'
             }
 
-            store.addRepo(repo)
+            await registerProjectWithInstructions(store, repo)
             return await finalizeClonedRepo(repo, false)
           } finally {
             const metadata = cloneMetadataRef.current

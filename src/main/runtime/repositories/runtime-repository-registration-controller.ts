@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, stat } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -116,7 +117,7 @@ export class RuntimeRepositoryRegistrationController {
       kind,
       ...(kind === 'git' ? { externalWorktreeVisibilityLegacy: false } : {})
     }
-    store.addRepo(repo)
+    await registerProjectWithInstructions(store, repo)
     const { prepareLocalWorktreeRootForRepo } =
       await import('../../workspaces/creation/worktree-root-preparation')
     await prepareLocalWorktreeRootForRepo(store, repo)
@@ -272,7 +273,7 @@ export class RuntimeRepositoryRegistrationController {
       kind: repoKind,
       ...(repoKind === 'git' ? { externalWorktreeVisibilityLegacy: false } : {})
     }
-    store.addRepo(repo)
+    await registerProjectWithInstructions(store, repo)
     await prepareLocalWorktreeRootForRepo(store, repo)
     invalidateAuthorizedRootsCache()
     this.invalidate(repo.id)

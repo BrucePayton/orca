@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import type { Store } from '../../persistence/loading-store/store'
 import type { Repo } from '../../../shared/repository/repo-types'
 import { normalizeRuntimePathForComparison } from '../../../shared/file-access/cross-platform-path'
@@ -108,7 +109,7 @@ export async function addLocalRepoFromPath(
     detected
   })
 
-  store.addRepo(repo)
+  await registerProjectWithInstructions(store, repo)
   await prepareLocalWorktreeRootForRepo(store, repo)
   return { repo, alreadyExisted: false }
 }

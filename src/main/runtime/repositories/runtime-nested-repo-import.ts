@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import { randomUUID } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
@@ -202,7 +203,7 @@ export class RuntimeNestedRepoImport {
               }
             : {})
         }
-        store.addRepo(repo)
+        await registerProjectWithInstructions(store, repo)
         importedProjectIdsByRepoPath.set(normalizedImportRepoPath, repo.id)
         results.push({ path: repoPath, projectId: repo.id, status: 'imported' })
       } catch (error) {

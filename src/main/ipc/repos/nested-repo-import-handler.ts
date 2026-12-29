@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import type { BrowserWindow } from 'electron'
 import type { IpcHandleRegistrar } from '../lazy-ipc-handle-group'
 import { randomUUID } from 'node:crypto'
@@ -186,7 +187,7 @@ export function registerNestedRepoImportHandler(
                 }
               : {})
           }
-          store.addRepo(repo)
+          await registerProjectWithInstructions(store, repo)
           acceptedRepos.push(repo)
           await prepareLocalWorktreeRootForRepo(store, repo)
           importedProjectIdsByRepoPath.set(normalizedImportRepoPath, repo.id)

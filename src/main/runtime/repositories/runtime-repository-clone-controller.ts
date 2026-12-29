@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../../workspaces/creation/register-project-instructions'
 import { randomUUID } from 'node:crypto'
 import { refuseWslHostWindowsDrivePath } from '../terminal/launch/wsl-host-windows-drive-guard'
 import { DEFAULT_REPO_BADGE_COLOR } from '../../../shared/repository/appearance/repo-badge-color'
@@ -292,7 +293,7 @@ export class RuntimeRepositoryCloneController {
       kind: 'git',
       externalWorktreeVisibilityLegacy: false
     }
-    store.addRepo(repo)
+    await registerProjectWithInstructions(store, repo)
     await this.finalizeRegisteredRepo(store, repo)
     return store.getRepo(repo.id) ?? repo
   }

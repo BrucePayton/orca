@@ -1,3 +1,4 @@
+import { registerProjectWithInstructions } from '../workspaces/creation/register-project-instructions'
 import { randomUUID } from 'node:crypto'
 import { lstat, realpath } from 'node:fs/promises'
 import path from 'node:path'
@@ -174,7 +175,7 @@ export async function importNestedAsMultiRepoProject(args: {
       externalWorktreeVisibilityLegacy: false,
       projectHostSetupMethod: 'imported-existing-folder'
     }
-    store.addRepo(anchorRepo)
+    await registerProjectWithInstructions(store, anchorRepo)
     addedRepos.push(anchorRepo)
   }
 

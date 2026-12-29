@@ -74,3 +74,15 @@ When collaborating across the three-repository ecosystem — **`ai-future-city`*
    - **DeepSeek (`deepseek-v4.1-flash`) / Codex (Independent Verification)**: Runs independent A-class (gate/contract) and B-class (live `ai-future-city` gateway `:3001` + Orca CLI/Bot runtime + `Aifuturecity` Web portal) end-to-end acceptance; reports minimal repros and concrete evidence on failure without directly merging business code.
 4. **Serial Round Gate (Master-Initiated)**
    - Cross-repo rounds (`P0 / P1 / ...`) are initiated by `ai-future-city` with locked contracts first. Merge order for runtime bridge changes is: **Contract lock (`ai-future-city`) → Host/CLI capability ready & SHA locked (`orca`) → Gateway adapter & Web portal consumption (`ai-future-city` → `Aifuturecity`) → Joint acceptance & `wt/*` zero-residue check**. Do not start the next cross-repo round before the current round is jointly signed off.
+
+<!-- orca:worker-routing:start -->
+
+## Orca worker routing
+
+- Follow the project’s explicit role assignments and provider restrictions first. Only delegate when permitted. Keep credentials and unrelated context out of worker prompts.
+- For a new supervised worker, preview with `orca orchestration worker-start --role auto --spec "<task>" --dry-run`. Check the provider and model, then omit `--dry-run` to launch. Pin `--agent` if the provider must stay fixed. If routing is unavailable, use the project’s explicit agent and model.
+- Choose `--role analysis` or `architecture` for Neon, `implementation` for Carbon, and `fix`, `review`, `acceptance` or `release` for Codex. For `test`, `docs` or `logs`, prefer DeepSeek when available. These are preferences and may change with quota and load.
+- Keep workers at most two levels deep. Avoid duplicate investigations. Above 150,000 context tokens, summarize before handing off. After two failures, review the cause before retrying.
+- Check outcomes and recorded usage with `orca orchestration worker-list --report usage --json`. Missing token counts are unknown.
+
+<!-- orca:worker-routing:end -->
