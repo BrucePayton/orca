@@ -1110,6 +1110,8 @@
     "mobileRelay.hosts.list",
     "mobileRelay.hosts.unwatchRows",
     "mobileRelay.hosts.worktrees",
+    "mobileRelay.macPermissionScreen",
+    "mobileRelay.macPermissions",
     "mobileRelay.projectSections",
     "mobileWeb.bundle.brotliRange",
     "mobileWeb.bundle.chunk",

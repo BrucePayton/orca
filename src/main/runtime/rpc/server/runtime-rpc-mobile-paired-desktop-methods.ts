@@ -36,6 +36,8 @@ export const PAIRED_DESKTOP_METHODS = [
   'mobileRelay.hosts.list',
   'mobileRelay.hosts.worktrees',
   'mobileRelay.hosts.unwatchRows',
+  'mobileRelay.macPermissions',
+  'mobileRelay.macPermissionScreen',
   // The sidebar's Project grouping inputs, as the desktop window last published them.
   'mobileRelay.projectSections',
   'speech.dictation.cancel',

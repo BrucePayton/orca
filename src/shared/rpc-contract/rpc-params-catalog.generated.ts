@@ -90,6 +90,10 @@ import { PairingRevokeDeviceParamsSchema } from '../remote-runtime/pairing/pairi
 import { PairingGetDirectEndpointsParamsSchema } from '../remote-runtime/pairing/pairing-direct-endpoints-contract'
 import { ExchangePairingTicketParamsSchema } from '../remote-runtime/pairing/ticket-exchange-contract'
 import {
+  MacPermissionScreenParams,
+  MacPermissionWatchParams
+} from '../remote-runtime/relay/mobile-mac-permission-contract'
+import {
   PairingGetEndpointsParamsSchema,
   PairingProvisionRelayParamsSchema
 } from '../remote-runtime/relay/mobile-relay-credential-contract'
@@ -2248,6 +2252,8 @@ export const RPC_PARAMS_BY_METHOD = {
   'mobileRelay.hosts.list': null,
   'mobileRelay.hosts.unwatchRows': null,
   'mobileRelay.hosts.worktrees': MobileRelayHostWorktreesParamsSchema,
+  'mobileRelay.macPermissionScreen': MacPermissionScreenParams,
+  'mobileRelay.macPermissions': MacPermissionWatchParams,
   'mobileRelay.projectSections': null,
   'mobileWeb.bundle.brotliRange': MobileWebBundleChunkParamsSchema,
   'mobileWeb.bundle.chunk': MobileWebBundleChunkParamsSchema,

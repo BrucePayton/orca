@@ -49,6 +49,7 @@ import { ENVIRONMENT_DOCTOR_METHODS } from './host-management/environment-doctor
 import { PAIRING_METHODS } from './pairing/pairing'
 import { MOBILE_RELAY_HOSTS_METHODS } from './pairing/mobile-relay-hosts'
 import { MOBILE_PROJECT_SECTIONS_METHODS } from './mobile-delivery/mobile-project-sections'
+import { MOBILE_MAC_PERMISSION_METHODS } from './mobile-delivery/mobile-mac-permissions'
 import { MOBILE_WEB_BUNDLE_METHODS } from './mobile-delivery/mobile-web-bundle'
 import { ORCHESTRATION_METHODS } from './orchestration/orchestration'
 import { PAIRED_SERVER_ASKS_METHODS } from './paired-server-asks/paired-server-asks-methods'
@@ -170,6 +171,7 @@ const SERVICE_RPC_METHODS = [
   ...PAIRING_METHODS,
   ...MOBILE_RELAY_HOSTS_METHODS,
   ...MOBILE_PROJECT_SECTIONS_METHODS,
+  ...MOBILE_MAC_PERMISSION_METHODS,
   ...MOBILE_WEB_BUNDLE_METHODS,
   ...ORCHESTRATION_METHODS,
   ...BROWSER_CORE_METHODS,

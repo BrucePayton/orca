@@ -4,6 +4,7 @@ import { Slot, usePathname } from 'expo-router'
 import { SafeAreaFrameContext, SafeAreaInsetsContext } from 'react-native-safe-area-context'
 import { ZERO_SAFE_AREA_INSETS } from '../src/mobile-web-shell/bridge/page-geometry/bridge-safe-area-insets'
 import { SideSafeArea } from '../src/layout/side-safe-area'
+import { MacPermissionHost } from '../src/mac-permissions/MacPermissionHost.web'
 import { usePageBridgeClient } from '../src/transport/connection/client-context.web'
 import { themedStyleSheet, useThemedStyles } from '../src/theme/themed-styles'
 import { isOverlayPageRoute } from '../src/new-workspace/overlay-page-route'
@@ -24,7 +25,9 @@ export default function PageRootLayout() {
       <SafeAreaInsetsContext.Provider value={insets}>
         <View style={[styles.root, transparent && styles.transparent]}>
           <SideSafeArea>
-            <Slot />
+            <MacPermissionHost>
+              <Slot />
+            </MacPermissionHost>
           </SideSafeArea>
         </View>
       </SafeAreaInsetsContext.Provider>

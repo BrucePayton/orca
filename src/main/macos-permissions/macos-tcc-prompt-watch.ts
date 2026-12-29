@@ -77,7 +77,7 @@ exec 4>&1 >/dev/null
 log_pid=
 term=
 trap 'term=1; [ -n "$log_pid" ] && kill "$log_pid" 2>/dev/null' TERM INT HUP
-/usr/bin/log stream --predicate "$1" --info --style compact </dev/null >&4 4>&- &
+/usr/bin/log stream --predicate "$1" --info --style "$2" </dev/null >&4 4>&- &
 log_pid=$!
 exec 4>&-
 if [ -n "$term" ]; then
@@ -93,9 +93,12 @@ kill "$log_pid" 2>/dev/null
 wait "$log_pid"
 exit "$?"`
 
-function spawnDefaultLogStream(): LogStreamChild {
+export function spawnTccLogStream(
+  predicate: string = LOG_PREDICATE,
+  style: 'compact' | 'ndjson' = 'compact'
+): LogStreamChild {
   // Filter within logd to avoid streaming routine TCC traffic into main.
-  return spawn('/bin/sh', ['-c', LOG_STREAM_WRAPPER_SCRIPT, 'sh', LOG_PREDICATE], {
+  return spawn('/bin/sh', ['-c', LOG_STREAM_WRAPPER_SCRIPT, 'sh', predicate, style], {
     stdio: ['pipe', 'pipe', 'pipe']
   })
 }
@@ -114,7 +117,7 @@ export class MacosTccPromptWatch {
     if (process.platform !== 'darwin' || this.child || this.stopped) {
       return
     }
-    const spawnLogStream = this.options.spawnLogStream ?? spawnDefaultLogStream
+    const spawnLogStream = this.options.spawnLogStream ?? spawnTccLogStream
     let child: LogStreamChild
     try {
       child = spawnLogStream()
