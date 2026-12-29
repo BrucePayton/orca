@@ -128,6 +128,7 @@ it.each(['desktop', 'runtime'])(
       ok: true,
       result: [
         expect.objectContaining({ name: 'tool' }),
+        expect.objectContaining({ name: 'AGENTS.md', isDirectory: false, isSymlink: false }),
         expect.objectContaining({ name: 'project-notes.txt' })
       ]
     })

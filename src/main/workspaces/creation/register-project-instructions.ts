@@ -2,6 +2,7 @@ import { constants } from 'node:fs'
 import { lstat, open, realpath, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { getRepoRoutingConnectionId } from '../../../shared/execution-host/execution-host'
 import type { Repo } from '../../../shared/repository/repo-types'
 
 const marker = '<!-- orca:worker-routing:start -->'
@@ -81,11 +82,7 @@ export async function registerProjectWithInstructions(
 export async function ensureProjectInstructions(
   repo: Pick<Repo, 'path' | 'executionHostId' | 'connectionId'>
 ) {
-  if (
-    !path.isAbsolute(repo.path) ||
-    repo.connectionId ||
-    repo.executionHostId?.startsWith('ssh:')
-  ) {
+  if (!path.isAbsolute(repo.path) || getRepoRoutingConnectionId(repo) !== null) {
     return
   }
   try {
