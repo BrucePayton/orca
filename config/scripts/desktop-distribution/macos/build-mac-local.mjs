@@ -68,7 +68,7 @@ if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename
   execFileSync(
     process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm',
     buildMacLocalElectronBuilderArgs({
-      extraArgs: ['-c.mac.identity=-', ...process.argv.slice(2)]
+      extraArgs: process.argv.slice(2)
     }),
     {
       env: {

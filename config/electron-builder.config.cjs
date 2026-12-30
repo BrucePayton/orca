@@ -8,6 +8,7 @@ const {
   writeFileSync
 } = require('node:fs')
 const { execFileSync } = require('node:child_process')
+const { homedir } = require('node:os')
 const { join, resolve } = require('node:path')
 const {
   WSL_BROWSER_NETWORK_RELAY_BUNDLE_NAME,
@@ -178,6 +179,48 @@ const localBuildVersion =
   isMacRelease || isWinDevChannel || isLinuxDevChannel
     ? undefined
     : process.env.ORCA_LOCAL_BUILD_VERSION
+const localMacIdentity =
+  process.platform === 'darwin' && localBuildVersion ? readLocalMacIdentity() : null
+
+function readLocalMacIdentity() {
+  const directory = join(homedir(), 'Library', 'Application Support', 'OrcaLocalSigning')
+  if (!existsSync(directory)) {
+    return null
+  }
+  const fingerprint = readFileSync(join(directory, 'identity'), 'utf8').trim()
+  if (!/^[a-f0-9]{40}$/i.test(fingerprint)) {
+    throw new Error('Invalid Orca local code signing certificate fingerprint')
+  }
+  return fingerprint
+}
+
+async function signLocalMacApp(options) {
+  const { default: sign } = await import('./scripts/desktop-distribution/macos/sign-mac-app.mjs')
+  await sign({
+    ...options,
+    identity: localMacIdentity,
+    identityValidation: false,
+    preAutoEntitlements: false
+  })
+}
+
+function verifyLocalMacSignature({ appOutDir }) {
+  const app = join(appOutDir, 'Orca.app')
+  for (const target of [
+    app,
+    join(app, 'Contents/Helpers/Orca Agents.app'),
+    join(app, 'Contents/Frameworks/Orca Helper.app')
+  ]) {
+    execFileSync('/usr/bin/codesign', [
+      '--verify',
+      '--strict',
+      '--deep',
+      `-R=certificate leaf = H"${localMacIdentity}"`,
+      target
+    ])
+  }
+}
+
 const isHourlyChannel = isMacHourly || isWinHourly || isLinuxHourly
 const isAdhocChannel = isMacAdhoc || isWinAdhoc || isLinuxAdhoc
 const devChannelBuildVersion = isHourlyChannel
@@ -1031,6 +1074,9 @@ module.exports = {
     ...(isMacRelease
       ? { sign: resolve(__dirname, './scripts/desktop-distribution/macos/sign-mac-app.mjs') }
       : {}),
+    ...(localBuildVersion ? { identity: '-' } : {}),
+    // Builder only discovers trusted identities. Its placeholder starts the hook, which signs by fingerprint.
+    ...(localMacIdentity ? { sign: signLocalMacApp, timestamp: 'none' } : {}),
     signIgnore: [
       ...bundledRipgrepMacSignIgnore,
       ...BUNDLED_BUN_AOT_MAC_SIGN_IGNORE,
@@ -1119,7 +1165,8 @@ module.exports = {
   },
   // Why: release builds should fail if signing is unavailable instead of
   // silently downgrading to ad-hoc artifacts that look shippable in CI logs.
-  forceCodeSigning: isMacRelease,
+  ...(localMacIdentity ? { afterSign: verifyLocalMacSignature } : {}),
+  forceCodeSigning: isMacRelease || Boolean(localMacIdentity),
   dmg: {
     artifactName: 'orca-macos-${arch}.${ext}',
     // LZFSE (macOS 10.11+, app requires 13.4+) is smaller and faster to mount than UDZO.
@@ -1298,6 +1345,7 @@ async function signMacComputerUseHelper(helperAppPath, packager) {
       ? await packager.codeSigningInfo.value
       : null
   const identity =
+    localMacIdentity ??
     process.env.ORCA_COMPUTER_MACOS_SIGN_IDENTITY ??
     process.env.CSC_NAME ??
     findInstalledMacSigningIdentity(codeSigningInfo?.keychainFile) ??
@@ -1359,6 +1407,7 @@ async function signMacStandaloneHelper(helperPath, helperName, packager, entitle
       ? await packager.codeSigningInfo.value
       : null
   const identity =
+    localMacIdentity ??
     process.env.CSC_NAME ??
     findInstalledMacSigningIdentity(codeSigningInfo?.keychainFile) ??
     (isMacRelease ? null : '-')
